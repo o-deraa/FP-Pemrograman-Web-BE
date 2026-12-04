@@ -1,0 +1,61 @@
+# Neon Object Storage — Jaga Parkir (DEC-010 ACCEPTED)
+
+**Status: spesifikasi desain, belum implementation-tested.** Berlaku untuk kedua repo. Sistem adalah simulasi akademik, bukan layanan resmi Dishub.
+
+## Arsitektur & ownership
+1. **React frontend** memilih JPEG/PNG/WebP dan mengirim `FormData` ke Express sesuai `docs/openapi.yaml`. Tidak pernah menghubungi Neon secara langsung.
+2. **Express backend** melakukan autentikasi/otorisasi, validasi jumlah, ukuran, dan konten file; menyimpan objek ke **Neon Object Storage** melalui SDK S3-compatible.
+3. **Neon PostgreSQL + Prisma** menyimpan `Report`, `ReportEvidence.storageKey`, `ReportEvidence.mimeType`, dan `ReportStatusLog`, bukan gambar biner/permanent public URL.
+4. Saat foto dibutuhkan, Express memastikan pemilik/admin berhak mengakses; respons detail boleh berisi **URL baca bertanda tangan yang sementara** dalam properti `ReportEvidence.url` bila diizinkan. Publik umum tidak mendapat bukti mentah.
+
+## Provisioning
+- Buat Neon project/branch development dan Postgres database dengan data simulasi.
+- Aktifkan Neon Object Storage dan buat bucket **`parkirwarga-evidence` PRIVATE** pada branch yang benar. Konfigurasikan access lewat Neon Console atau `neon.ts`; **jangan** coba mengatur ACL S3 sebagai pengganti akses bucket Neon.
+- Salin endpoint/region dan kredensial yang berlaku untuk branch tersebut dari Neon Console ke backend `.env` **secara lokal**. Nama `STORAGE_S3_*` adalah **konvensi konfigurasi Jaga Parkir**, bukan jaminan nama environment bawaan Neon. Bila tool Neon membuat `AWS_*`, petakan nilainya di backend tanpa menyalinnya ke FE.
+- Gunakan bucket/branch terpisah untuk development/testing dan demo bersama jika memungkinkan; jangan uji delete/cleanup di data demo penting.
+- Neon Free Plan (publikasi 2 Okt 2026) mengiklankan 5 GB Object Storage per project; pantau kuota dan ketentuan aktual.
+
+## Environment backend saja
+```dotenv
+UPLOAD_PROVIDER=neon_object_storage
+STORAGE_S3_ENDPOINT=https://REPLACE_WITH_NEON_BRANCH_STORAGE_ENDPOINT
+STORAGE_S3_REGION=REPLACE_WITH_NEON_REGION
+STORAGE_S3_BUCKET=parkirwarga-evidence
+STORAGE_S3_ACCESS_KEY_ID=REPLACE_WITH_SERVER_SIDE_ACCESS_KEY
+STORAGE_S3_SECRET_ACCESS_KEY=REPLACE_WITH_SERVER_SIDE_SECRET
+STORAGE_PRESIGNED_URL_TTL_SECONDS=300
+MAX_IMAGE_BYTES=2097152
+MAX_REPORT_IMAGES=3
+```
+Simpan `DATABASE_URL` di backend seperti biasa; jangan memindahkan object-storage credentials ke Vite. Semua nama `.env` di atas harus diparse/validasi saat backend start.
+
+## Upload contract tetap sama
+- `POST /api/v1/reports`: `multipart/form-data` dengan field `evidenceFiles` (array, 1–3 foto) serta field laporan lain menurut OpenAPI.
+- `POST /api/v1/reports/{id}/resolve`: `multipart/form-data` dengan field `evidenceFile` tunggal dan `summary`.
+- File maksimum 2,097,152 bytes; format JPEG, PNG, WebP. FE melakukan prevalidation, BE **wajib** memeriksa magic bytes/decoded format + ukuran sebelum upload.
+- Gunakan generated random object keys, misalnya `reports/<report-uuid>/evidence/<random-uuid>.webp`. Jangan gunakan nama asli/foto, email, atau data pribadi sebagai key.
+- Jika memproses metadata gambar, hapus EXIF/gps bawaan file untuk menghindari bocornya lokasi tambahan yang tidak disetujui.
+
+## Konsistensi & rollback
+1. Pastikan input dan hak akses valid sebelum upload.
+2. Upload object ke bucket private; catat semua key yang berhasil diunggah pada request.
+3. Jalankan Prisma `$transaction` untuk menyimpan record aplikasi + referensi foto + status/log yang relevan.
+4. Jika upload berikutnya atau operasi DB gagal, coba **hapus hanya object yang dibuat oleh request tersebut**. Jika cleanup gagal, catat peristiwa non-PII untuk audit dan siapkan prosedur manual pembersihan orphan objects.
+5. Jangan pernah mengklaim satu transaksi atomic mencakup PostgreSQL **dan** S3 object storage. Bukti rollback penugasan tetap di domain database.
+
+## Akses gambar dan privasi
+- Bucket PRIVATE; admin dan pemilik laporan yang berizin dapat melihat bukti mentah. Jika kebijakan belum disepakati, publik hanya melihat metadata/status dan placeholder, **bukan** foto mentah.
+- `ReportEvidence.url` boleh diisi backend dengan presigned GET TTL default 300 detik bagi viewer yang berizin. URL ini bisa kedaluwarsa dan tidak boleh disimpan permanen ke database atau localStorage.
+- Tidak boleh memaparkan `storageKey`, Access Key ID, Secret Access Key, atau endpoint internal yang mengandung kredensial pada publik.
+- Kebijakan penghapusan permanen dan retensi bukti perlu disetujui manusia; jangan implementasi delete massal otomatis.
+
+## Test minimum (manual/local, CI tidak wajib)
+- Upload foto valid dan cek record `ReportEvidence` tersimpan.
+- Tolak non-image, file >2 MiB, file keempat, dan pengguna tanpa izin.
+- Simulasikan putusnya koneksi S3 serta gagal query DB: verifikasi tidak ada status/log setengah tersimpan dan object baru dibersihkan.
+- Periksa foto hanya bisa diambil pengguna berizin; URL memiliki TTL.
+- Bandingkan dashboard dengan seluruh data, bukan current page saja.
+
+## Referensi
+- Neon Object Storage S3-compatible dan kebijakan bucket: https://neon.com/blog/building-neon-object-storage
+- Neon Free Plan 1 GB Postgres/5 GB Object Storage: https://neon.com/blog/neon-free-plan-1-gb-per-project

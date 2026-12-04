@@ -1,0 +1,31 @@
+erDiagram
+    USER ||--o{ REPORT : submits
+    USER ||--o{ REPORT_STATUS_LOG : changes
+    USER ||--o{ AUDIT_LOG : audits
+    REPORT_CATEGORY ||--o{ REPORT : classifies
+    PARKING_LOCATION ||--o{ REPORT : location_of
+    PARKING_ATTENDANT ||--o{ REPORT : reported_attendant
+    PARKING_ATTENDANT ||--o{ ATTENDANT_CARD : owns
+    PARKING_ATTENDANT ||--o{ ATTENDANT_ASSIGNMENT : placed_at
+    PARKING_LOCATION ||--o{ ATTENDANT_ASSIGNMENT : hosts
+    REPORT ||--o{ REPORT_EVIDENCE : contains
+    REPORT ||--o{ REPORT_STATUS_LOG : history
+    REPORT ||--o{ REPORT_TEAM_ASSIGNMENT : assigned_to
+    TEAM ||--o{ REPORT_TEAM_ASSIGNMENT : receives
+    REPORT ||--o{ ENFORCEMENT_ACTION : actions
+    REPORT o|--o{ REPORT : duplicate_of
+    REPORT o|--o{ REPORT : recurrence_of
+
+    USER { string id PK string email UK string role }
+    REPORT_CATEGORY { string id PK string name }
+    PARKING_LOCATION { string id PK string code UK string name string status float latitude float longitude }
+    PARKING_ATTENDANT { string id PK string code UK string name }
+    ATTENDANT_CARD { string id PK string attendantId FK string cardNumber UK date validFrom date validUntil string status }
+    ATTENDANT_ASSIGNMENT { string id PK string attendantId FK string locationId FK datetime startAt datetime endAt }
+    REPORT { string id PK string publicCode UK string userId FK string status string duplicateOfReportId FK string recurrenceOfReportId FK datetime occurredAt }
+    REPORT_EVIDENCE { string id PK string reportId FK string storageKey string kind }
+    REPORT_STATUS_LOG { string id PK string reportId FK string actorId FK string fromStatus string toStatus }
+    TEAM { string id PK string name int maxActiveAssignments }
+    REPORT_TEAM_ASSIGNMENT { string id PK string reportId FK string teamId FK datetime assignedAt datetime completedAt }
+    ENFORCEMENT_ACTION { string id PK string reportId FK string summary string evidenceStorageKey }
+    AUDIT_LOG { string id PK string actorId FK string entityType string entityId string action }
