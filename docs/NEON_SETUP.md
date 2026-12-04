@@ -2,14 +2,15 @@
 
 1. Login ke https://console.neon.tech di browsermu sendiri.
 2. Buat project **parkirwarga-dev** (atau nama bebas). Untuk testing, gunakan branch development/disposable. Jangan memakai database pekerjaan lain.
-3. Di **Connect** ambil dua string PostgreSQL: pooled (runtime `DATABASE_URL`) dan direct (migrasi `DIRECT_URL`). Jika UI hanya memberikan satu, gunakan direct untuk keduanya pada development kecil; pastikan SSL sesuai string dari Neon.
-4. Di **Connect > Storage**, buat bucket **PRIVATE**, mis. `parkirwarga-evidence`, lalu ambil endpoint, region, scoped credential. Isi file backend `.env` dari `.env.example`. Kredensial dengan akses read/write diperlukan untuk smoke test; jangan memberi permission lebih luas dari kebutuhan.
+3. Di **Connect** ambil dua string PostgreSQL: pooled (runtime `DATABASE_URL_POOLED`; fallback `DATABASE_URL`) dan direct (migrasi `DIRECT_URL`; fallback `DATABASE_URL`). Jika UI hanya memberikan satu, gunakan direct untuk keduanya pada development kecil; pastikan SSL sesuai string dari Neon.
+4. Di **Connect > Storage**, buat bucket **PRIVATE**, mis. `parkirwarga-evidence`, lalu ambil endpoint, region, scoped credential. Isi file backend `.env` dari `.env.example`. `STORAGE_S3_*` adalah nama kanonis; alias `AWS_*`/`S3_BUCKET` dari Neon juga diterima. Kredensial dengan akses read/write diperlukan untuk smoke test; jangan memberi permission lebih luas dari kebutuhan.
 5. Jalankan `npm install`, `npm run db:generate`, `npm run db:migrate`, `npm run neon:smoke` pada backend. Pastikan output `PASS` untuk DB + object storage. Jika mau data simulasi: set `ALLOW_DEMO_SEED=yes`, `DEMO_SEED_PASSWORD` >= 12 karakter, lalu `npm run db:seed`.
-6. Buka terminal lain untuk frontend: copy `.env.example` → `.env.local`, instal & `npm run dev`. Halaman awal menunjukkan status HTTP, Neon DB, dan data seed.
+6. Buka terminal lain untuk frontend: `.env.local` opsional; tanpa file itu frontend memakai `/api/v1` dan Vite mem-proxy `/api` ke `http://localhost:3000`. Jalankan `npm install` & `npm run dev`. Halaman awal menunjukkan status HTTP, Neon DB, dan data seed.
 7. Jangan masukkan NEON_API_KEY, connection string DB, atau storage key ke FE. Tidak perlu memberiku akses akun, password, atau kartu kredit.
 
 ## Troubleshooting
 - `DATABASE_UNAVAILABLE`: cek `.env`, URL koneksi, jaringan/SSL, migrasi.
+- `/api/v1/dev/neon-status` 404: set `ENABLE_DEV_ENDPOINTS=true` pada development; endpoint tetap 404 di production.
 - Prisma generate gagal: pastikan install lengkap dan Prisma CLI/Client menggunakan **versi 7.10.1 yang sama**.
 - S3 signature/bucket error: pastikan endpoint berasal dari **branch sama**, `forcePathStyle=true` sudah dikonfigurasi, scope `storage:read` & `storage:write`, serta bucket private benar-benar ada.
 - Secret berisi karakter khusus di URL PostgreSQL: gunakan URL yang disalin dari Neon Console (password biasanya sudah ter-encode); jangan mengubah secara sembarangan.

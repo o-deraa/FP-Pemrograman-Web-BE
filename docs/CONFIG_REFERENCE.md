@@ -3,15 +3,18 @@
 ## Variabel lingkungan (tidak masuk Git)
 | Repo | Key | Contoh | Keterangan |
 |---|---|---|---|
-| FE | `VITE_API_BASE_URL` | `http://localhost:3000/api/v1` | URL API lengkap sampai prefix `/api/v1`; publik di browser. |
+| FE | `VITE_API_BASE_URL` | `/api/v1` | Default same-origin; Vite dev mem-proxy `/api` ke `http://localhost:3000`. Absolute URL harus berakhir `/api/v1`. |
 | FE | `VITE_APP_NAME` | `Jaga Parkir` | Judul aplikasi, bukan secret. |
 | FE | `VITE_DEMO_MODE` | `true` | Selalu tampilkan label bahwa sumber data simulasi. |
 | BE | `PORT` | `3000` | Port server. |
 | BE | `CORS_ORIGIN` | `http://localhost:5173` | Allowed frontend origin; bukan mekanisme autentikasi. |
-| BE | `DATABASE_URL` | `postgresql://...` | Secret; hanya server dan migrasi. |
-| BE | `JWT_SECRET` | `...` | Secret panjang acak; tidak pernah dikirim ke FE. |
+| BE | `DATABASE_URL` | `postgresql://...` | Secret runtime fallback; hanya server. |
+| BE | `DATABASE_URL_POOLED` | `postgresql://...` | Opsional; diprioritaskan untuk runtime jika diisi. |
+| BE | `DIRECT_URL` | `postgresql://...` | Direct non-pooled untuk Prisma CLI/migrasi; fallback ke `DATABASE_URL`. |
+| BE | `JWT_SECRET` | `...` | Belum diwajibkan pada P1/bootstrap; dipakai saat modul auth diimplementasikan. |
 | BE | `JWT_EXPIRES_IN` | `15m` | TTL access token (baseline yang perlu disetujui). |
 | BE | `NODE_ENV` | `development` | Konfigurasi runtime. |
+| BE | `ENABLE_DEV_ENDPOINTS` | `false` | Endpoint `/dev/*` hanya aktif jika `NODE_ENV` bukan production dan nilai ini `true`. |
 | BE | `UPLOAD_PROVIDER` | `neon_object_storage` | Provider final persistent photos, bucket private. |
 | BE | `STORAGE_S3_ENDPOINT` | `https://<endpoint-Neon>` | Endpoint object storage/branch yang diperoleh dari Neon Console (backend only). |
 | BE | `STORAGE_S3_REGION` | `<region-Neon>` | Region sesuai endpoint dan konfigurasi Neon. |
@@ -21,6 +24,8 @@
 | BE | `STORAGE_PRESIGNED_URL_TTL_SECONDS` | `300` | Signed GET URL singkat untuk pengguna berizin. |
 | BE | `MAX_IMAGE_BYTES` | `2097152` | 2 MiB/file; validasi server. |
 | BE | `MAX_REPORT_IMAGES` | `3` | Batas jumlah foto per laporan. |
+
+`STORAGE_S3_*` adalah nama kanonis. Backend juga menerima alias `AWS_ENDPOINT_URL_S3`, `AWS_REGION`, `S3_BUCKET`, `AWS_ACCESS_KEY_ID`, dan `AWS_SECRET_ACCESS_KEY` dari Neon.
 
 ## Konstanta domain yang disepakati
 - Role: `MASYARAKAT`, `ADMIN`.

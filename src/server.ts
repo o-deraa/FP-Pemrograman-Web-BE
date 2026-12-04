@@ -1,8 +1,12 @@
 import "dotenv/config";
 import { app } from "./app";
+import { ENV, validateBootstrapConfig } from "./config/env";
 
-const port = Number(process.env.PORT || 3000);
-app.listen(port, () => {
-  console.log(`[Jaga Parkir] http://localhost:${port}/api/v1/health`);
-  console.log(`[Jaga Parkir] DEV Neon check: http://localhost:${port}/api/v1/dev/neon-status`);
+validateBootstrapConfig();
+
+app.listen(ENV.port, () => {
+  console.log(`[Jaga Parkir] http://localhost:${ENV.port}/api/v1/health`);
+  if (ENV.enableDevEndpoints) {
+    console.log(`[Jaga Parkir] DEV Neon check: http://localhost:${ENV.port}/api/v1/dev/neon-status`);
+  }
 });

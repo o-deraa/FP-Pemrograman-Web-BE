@@ -11,7 +11,7 @@
 ## Provisioning
 - Buat Neon project/branch development dan Postgres database dengan data simulasi.
 - Aktifkan Neon Object Storage dan buat bucket **`parkirwarga-evidence` PRIVATE** pada branch yang benar. Konfigurasikan access lewat Neon Console atau `neon.ts`; **jangan** coba mengatur ACL S3 sebagai pengganti akses bucket Neon.
-- Salin endpoint/region dan kredensial yang berlaku untuk branch tersebut dari Neon Console ke backend `.env` **secara lokal**. Nama `STORAGE_S3_*` adalah **konvensi konfigurasi Jaga Parkir**, bukan jaminan nama environment bawaan Neon. Bila tool Neon membuat `AWS_*`, petakan nilainya di backend tanpa menyalinnya ke FE.
+- Salin endpoint/region dan kredensial yang berlaku untuk branch tersebut dari Neon Console ke backend `.env` **secara lokal**. Nama `STORAGE_S3_*` adalah **konvensi konfigurasi Jaga Parkir**, bukan jaminan nama environment bawaan Neon. Backend membaca `STORAGE_S3_*` lebih dulu, lalu alias `AWS_ENDPOINT_URL_S3`, `AWS_REGION`, `S3_BUCKET`, `AWS_ACCESS_KEY_ID`, dan `AWS_SECRET_ACCESS_KEY`; jangan menyalin nilai itu ke FE.
 - Gunakan bucket/branch terpisah untuk development/testing dan demo bersama jika memungkinkan; jangan uji delete/cleanup di data demo penting.
 - Neon Free Plan (publikasi 2 Okt 2026) mengiklankan 5 GB Object Storage per project; pantau kuota dan ketentuan aktual.
 
@@ -27,7 +27,7 @@ STORAGE_PRESIGNED_URL_TTL_SECONDS=300
 MAX_IMAGE_BYTES=2097152
 MAX_REPORT_IMAGES=3
 ```
-Simpan `DATABASE_URL` di backend seperti biasa; jangan memindahkan object-storage credentials ke Vite. Semua nama `.env` di atas harus diparse/validasi saat backend start.
+Simpan `DATABASE_URL`/`DATABASE_URL_POOLED` dan `DIRECT_URL` di backend seperti biasa; jangan memindahkan object-storage credentials ke Vite. Backend memvalidasi konfigurasi storage saat dipakai, bukan saat import, dan tidak mewajibkan `JWT_SECRET` pada P1.
 
 ## Upload contract tetap sama
 - `POST /api/v1/reports`: `multipart/form-data` dengan field `evidenceFiles` (array, 1–3 foto) serta field laporan lain menurut OpenAPI.
