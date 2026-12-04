@@ -1,29 +1,26 @@
 import express from "express";
 import cors from "cors";
 import { db } from "./lib/prisma";
+import { ENV, storageCredentialsConfigured } from "./config/env";
 
 export const app = express();
 app.disable("x-powered-by");
-app.use(cors({ origin: process.env.CORS_ORIGIN || "http://localhost:5173" }));
+app.use(cors({ origin: ENV.corsOrigin }));
 app.use(express.json({ limit: "100kb" }));
 
 app.get("/api/v1/health", (_req, res) => {
   res.json({ data: { status: "OK", timestamp: new Date().toISOString() } });
 });
 
-// DEVELOPMENT ONLY: database connectivity, no credentials or raw errors exposed.
-if (process.env.NODE_ENV !== "production") {
+// DEVELOPMENT ONLY: requires NODE_ENV !== production and ENABLE_DEV_ENDPOINTS=true.
+if (ENV.enableDevEndpoints) {
   app.get("/api/v1/dev/neon-status", async (_req, res) => {
     try {
       await db().$queryRaw`SELECT 1`;
-      const configured = Boolean(
-        process.env.STORAGE_S3_ENDPOINT && process.env.STORAGE_S3_REGION &&
-        process.env.STORAGE_S3_BUCKET && process.env.STORAGE_S3_ACCESS_KEY_ID &&
-        process.env.STORAGE_S3_SECRET_ACCESS_KEY,
-      );
+      const configured = storageCredentialsConfigured();
       res.json({ data: { database: "CONNECTED", storageCredentialsConfigured: configured, note: "Tes storage sebenarnya: npm run neon:smoke" } });
     } catch {
-      res.status(503).json({ error: { code: "DATABASE_UNAVAILABLE", message: "Neon belum dapat dihubungi. Periksa DATABASE_URL dan migrasi." } });
+      res.status(503).json({ error: { code: "DATABASE_UNAVAILABLE", message: "Neon belum dapat dihubungi. Periksa DATABASE_URL/DATABASE_URL_POOLED dan migrasi." } });
     }
   });
 }
@@ -49,7 +46,7 @@ app.get("/api/v1/parking-locations", async (req, res) => {
     };
     const prisma = db();
     const [result,total] = await Promise.all([
-      prisma.parkingLocation.findMany({ where, select: { id: true, code: true, name: true, status: true, latitude: true, longitude: true }, orderBy: { code: "asc" }, skip, take: limit }),
+      prisma.parkingLocation.findMany({ where, select: { id: true, code: true, name: true, status: true, latitude: true, longitude: true, addressNote: true }, orderBy: { code: "asc" }, skip, take: limit }),
       prisma.parkingLocation.count({ where }),
     ]);
     res.json({ data: result.map(x => ({ ...x, latitude: Number(x.latitude), longitude: Number(x.longitude), sourceType: "SIMULASI" })), meta: { pagination: { page, limit, total, totalPages: Math.ceil(total/limit) } } });

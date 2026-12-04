@@ -2372,6 +2372,7 @@ components:
       - status
       - latitude
       - longitude
+      - sourceType
       properties:
         id:
           $ref: '#/components/schemas/Id'
@@ -2393,6 +2394,21 @@ components:
           type:
           - string
           - 'null'
+        sourceType:
+          $ref: '#/components/schemas/SourceType'
+    AttendantLocationSummary:
+      type: object
+      required:
+      - id
+      - name
+      - status
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        name:
+          type: string
+        status:
+          $ref: '#/components/schemas/LocationStatus'
     Attendant:
       type: object
       required:
@@ -2400,6 +2416,9 @@ components:
       - code
       - name
       - isActive
+      - cardStatus
+      - currentLocations
+      - sourceType
       properties:
         id:
           $ref: '#/components/schemas/Id'
@@ -2409,10 +2428,16 @@ components:
           type: string
         isActive:
           type: boolean
+        cardStatus:
+          oneOf:
+          - $ref: '#/components/schemas/CardStatus'
+          - type: 'null'
         currentLocations:
           type: array
           items:
-            $ref: '#/components/schemas/ParkingLocation'
+            $ref: '#/components/schemas/AttendantLocationSummary'
+        sourceType:
+          $ref: '#/components/schemas/SourceType'
     AttendantCard:
       type: object
       required:
@@ -2476,9 +2501,7 @@ components:
           type: string
           format: date-time
         sourceType:
-          type: string
-          enum:
-          - SIMULASI
+          $ref: '#/components/schemas/SourceType'
         note:
           type: string
         card:
@@ -2784,6 +2807,10 @@ components:
       - AKTIF
       - DIBEKUKAN
       - DICABUT
+    SourceType:
+      type: string
+      enum:
+      - SIMULASI
     VerificationResult:
       type: string
       enum:

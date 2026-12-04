@@ -4,7 +4,7 @@
 
 ## Base URL & transport
 - Local: `http://localhost:3000/api/v1`
-- Frontend: `VITE_API_BASE_URL=http://localhost:3000/api/v1`
+- Frontend default: `VITE_API_BASE_URL=/api/v1`; Vite dev mem-proxy `/api` ke `http://localhost:3000`.
 - Backend env: `CORS_ORIGIN=http://localhost:5173`
 - JSON untuk body biasa, `multipart/form-data` untuk membuat laporan dan menyelesaikan kasus (file upload).
 - Bearer JWT untuk endpoint bertanda auth. **Role authorization diperiksa backend**.
