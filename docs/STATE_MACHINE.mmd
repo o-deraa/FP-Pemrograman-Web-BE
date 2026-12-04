@@ -1,0 +1,11 @@
+flowchart TD
+    S[DIAJUKAN] -->|Mulai tinjau ADMIN| R[DITINJAU]
+    R -->|Valid ADMIN| V[TERVERIFIKASI]
+    R -->|Tolak tidak valid ADMIN| X[DITOLAK]
+    R -->|Tolak duplikat + tautan kanonis ADMIN| X
+    V -->|Tugaskan tim ADMIN - TX| A[DITUGASKAN]
+    A -->|Mulai penanganan ADMIN| P[DITINDAKLANJUTI]
+    P -->|Catat hasil + bukti ADMIN - TX| D[SELESAI]
+    X:::terminal
+    D:::terminal
+    classDef terminal fill:#e5e7eb,stroke:#6b7280,color:#111827
