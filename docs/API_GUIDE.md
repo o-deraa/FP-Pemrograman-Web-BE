@@ -8,9 +8,9 @@
 - Backend env: `CORS_ORIGIN=http://localhost:5173`
 - JSON untuk body biasa, `multipart/form-data` untuk membuat laporan dan menyelesaikan kasus (file upload).
 - Target P2: JWT di cookie HttpOnly `jp_session` (`Path=/api/v1`, `SameSite=Lax`, `Secure` pada HTTPS production, TTL 15 menit), bukan Bearer/localStorage. Semua request browser memakai same-origin `/api/v1`; backend tetap memeriksa role dan kepemilikan objek.
-- **Status kontrak:** OpenAPI P2 sudah memuat cookie, CSRF, dan logout sebagai kontrak rencana. Endpoint autentikasi dan laporan belum diimplementasikan; review FE/BE diperlukan sebelum integrasi.
+- **Status kontrak:** OpenAPI P2 sudah memuat cookie, CSRF, dan logout. Endpoint autentikasi **sudah diimplementasikan pada P4** (JWT cookie, CSRF pre-auth/sesi, revokasi sesi PostgreSQL, rate limiting). Endpoint laporan, upload bukti, dan dashboard **belum** diimplementasikan.
 
-## Alur sesi dan CSRF (target P3)
+## Alur sesi dan CSRF (diimplementasikan P4)
 1. Browser memanggil `GET /api/v1/auth/csrf`, membaca token dari respons JSON (bukan dari cookie HttpOnly). Token pra-login digunakan pada `POST /auth/register` dan `POST /auth/login` lewat `X-CSRF-Token`.
 2. Login berhasil mengatur cookie `jp_session` HttpOnly, `Path=/api/v1`, `SameSite=Lax`, `Secure` hanya di HTTPS production. JWT kedaluwarsa setelah 15 menit menurut `JWT_EXPIRES_IN=15m`; FE tidak membaca token dan tidak menyimpannya di localStorage.
 3. Ambil lagi token CSRF setelah login/pergantian sesi. Semua mutasi, termasuk PATCH/DELETE, upload multipart, dan `POST /auth/logout`, mengirim `X-CSRF-Token` terikat sesi saat terautentikasi. Server memvalidasi CSRF sebelum side effect. Logout menghapus cookie dengan atribut path yang sesuai; setelah logout gunakan token pra-login baru.
@@ -40,7 +40,7 @@ Error: `{"error":{"code":"INVALID_STATUS_TRANSITION","message":"Transisi status 
 | Resource | Endpoint | Akses |
 |---|---|---|
 | Health | `GET /health` | Publik |
-| Auth | `GET /auth/csrf`, `POST /auth/register`, `POST /auth/login`, `POST /auth/logout`, `GET /auth/me` | CSRF publik/sesi, register/login pra-auth + CSRF, logout dengan CSRF, me login (belum diimplementasikan) |
+| Auth | `GET /auth/csrf`, `POST /auth/register`, `POST /auth/login`, `POST /auth/logout`, `GET /auth/me` | CSRF publik/sesi, register/login pra-auth + CSRF, logout dengan CSRF, me login (diimplementasikan P4) |
 | Kategori | `GET /report-categories`, `POST /report-categories`, `PATCH /report-categories/{id}` | Publik, admin, admin |
 | Lokasi parkir | `GET /parking-locations`, `GET /parking-locations/{id}`, `POST /parking-locations`, `PATCH /parking-locations/{id}` | Publik baca, admin tulis |
 | Jukir | `GET /attendants?code=&name=&locationId=`, `GET /attendants/{id}`, `GET /attendants/{id}/verification?locationId=&at=` | Publik |
@@ -97,7 +97,7 @@ Content-Type: application/json
 Lakukan transaksi atomik dengan pemeriksaan kapasitas tim dari DB dan guard concurrency. Permintaan ulang yang statusnya sudah berubah ditolak 409 tanpa tindakan ganda. Idempotency-Key belum menjadi bagian kontrak P2.
 
 ## Lokasi dan bukti foto
-Lokasi pada form laporan harus dikonfirmasi pelapor sebelum submit. Sumber lokasi `CAMERA_GPS`, `PHOTO_EXIF`, `DEVICE_GPS`, `MANUAL`; koreksi manual menjadi koordinat final dan `locationSource=MANUAL`, mengalahkan nilai terdeteksi. Data EXIF bukan keputusan lokasi otomatis. Field `locationSource`, `locationNote`, dan `locationConfirmed` sudah ada pada OpenAPI P2, tetapi belum ada pada schema Prisma/runtime; perubahan schema diperlukan di P3.
+Lokasi pada form laporan harus dikonfirmasi pelapor sebelum submit. Sumber lokasi `CAMERA_GPS`, `PHOTO_EXIF`, `DEVICE_GPS`, `MANUAL`; koreksi manual menjadi koordinat final dan `locationSource=MANUAL`, mengalahkan nilai terdeteksi. Data EXIF bukan keputusan lokasi otomatis. Field `locationSource`, `locationNote`, dan `locationConfirmed` sudah ada pada OpenAPI P2 dan sudah dimigrasikan pada schema Prisma P3; endpoint laporan yang menegakkannya belum diimplementasikan.
 
 `POST /reports` dan `POST /reports/{id}/resolve` memakai `FormData`, bukan body JSON. React tidak mengatur header `Content-Type` multipart secara manual. **Backend** mengunggah ke bucket **private Neon Object Storage** (S3-compatible), kemudian mencatat opaque object key pada `ReportEvidence.storageKey` di Neon PostgreSQL. `POST /reports` wajib field multipart `evidenceFiles` (1-3 foto) dan `POST /reports/{id}/resolve` wajib `evidenceFile` tunggal; **10 MiB (10.485.760 byte) per foto input sebelum pemrosesan; total tiga foto maksimal 30 MiB (31.457.280 byte) tanpa overhead multipart**, tipe JPEG/PNG/WebP. Prisma rollback **tidak membatalkan S3 upload**, jadi Express harus menjalankan compensating delete bila database gagal. FE tidak boleh melihat kredensial atau object key; URL baca hanya signed URL sementara untuk pengguna berizin. Lihat `docs/STORAGE_NEON.md`.
 

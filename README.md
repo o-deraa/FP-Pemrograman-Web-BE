@@ -1,6 +1,6 @@
 # Jaga Parkir Backend — Neon-ready bootstrap v0.3
 
-**Status P4 (belum di-commit):** Migration `20261205_p4_auth_state` menambah shared CSRF/session store. Endpoint auth sedang diverifikasi; migration P3 dan data simulasi dipertahankan. CRUD laporan, upload foto, workflow/admin, dan dashboard **belum** diimplementasikan.
+**Status P4 (merged):** Autentikasi backend sudah tersedia - JWT di cookie HttpOnly `jp_session` (15 menit), CSRF pre-auth dan sesi, revokasi sesi di PostgreSQL, serta rate limiting bersama. Migration `20261205_p4_auth_state` dan `20261205_p4_auth_rate_limit` sudah diterapkan. CRUD laporan, upload foto, workflow/admin, dan dashboard **belum** diimplementasikan. Aplikasi **belum** production-ready (lihat bagian risiko deployment).
 
 ## Prasyarat
 - Node.js 24 LTS dan npm; Internet untuk `npm install`
@@ -50,6 +50,6 @@ curl 'http://localhost:3000/api/v1/attendants?code=JKS-DEMO'
 - Fixture P3: 4 akun fiktif, 5 kategori, 8 lokasi, 12 jukir/KTA/penempatan, 3 tim, 30 laporan, 99 status log, dan 12 penugasan. ID fixture berformat UUID; semua `sourceType=SIMULASI`, `publishLocation=false`. Laporan contoh tanpa foto fisik hanya untuk pengujian data, bukan hasil upload aplikasi.
 - Schema menyimpan metadata bukti dan koordinat internal, tetapi batas foto 1-3, 10 MiB, validasi signature, status transition, kapasitas tim, dan kebijakan publikasi harus ditegakkan pada service P4+; belum ada endpoint yang menegakkannya.
 - Storage dan PostgreSQL bukan satu transaksi bersama. Upload laporan nanti harus memakai compensating delete jika pencatatan database gagal.
-- Kontrak lengkap untuk API akhir ada di `docs/openapi.yaml`. Endpoint yang baru tercantum dalam kontrak tetapi belum diimplementasikan harus dianggap **PLANNED**.
+- Kontrak lengkap untuk API akhir ada di `docs/openapi.yaml`. Saat ini yang **sudah** berjalan: health, parking-locations, attendants, dan seluruh `/auth/*` (P4). Endpoint laporan, upload bukti, dan dashboard masih **PLANNED** - jangan dianggap tersedia.
 - Auth cookie dan token sudah tersambung pada endpoint `/auth/*`; fitur bisnis P4+ lain belum otomatis terlindungi sampai middleware auth/CSRF/RBAC diterapkan di setiap route privat.
 - Panduan penyiapan infrastruktur dan konfigurasi Neon tersedia di `docs/NEON_SETUP.md`.
