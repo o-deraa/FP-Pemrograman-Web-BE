@@ -1,6 +1,6 @@
 # Jaga Parkir Backend — Neon-ready bootstrap v0.3
 
-**Status P3:** Migration `20261205_p3_initial` telah diterapkan pada branch Neon development yang disetujui; data simulasi sudah di-seed dan endpoint health/lokasi/jukir telah diuji. Auth, CRUD laporan, upload foto melalui UI, workflow/admin, dan dashboard **belum** diimplementasikan.
+**Status P4 (belum di-commit):** Migration `20261205_p4_auth_state` menambah shared CSRF/session store. Endpoint auth sedang diverifikasi; migration P3 dan data simulasi dipertahankan. CRUD laporan, upload foto, workflow/admin, dan dashboard **belum** diimplementasikan.
 
 ## Prasyarat
 - Node.js 24 LTS dan npm; Internet untuk `npm install`
@@ -12,7 +12,8 @@
 3. Neon Console > **Connect > Storage**: buat/pilih **private** bucket, isi `STORAGE_S3_ENDPOINT`, `STORAGE_S3_REGION`, `STORAGE_S3_BUCKET`, `STORAGE_S3_ACCESS_KEY_ID`, `STORAGE_S3_SECRET_ACCESS_KEY`. Alias `AWS_*`/`S3_BUCKET` dari Neon juga diterima.
 4. Jangan mengirim `.env` ke grup/chat atau commit file tersebut. Storage credential harus memiliki scope `storage:read` & `storage:write` untuk tes PUT/GET/DELETE.
 5. Jika butuh seed pada target development yang disetujui, set `ALLOW_DEMO_SEED=yes` saat menjalankan perintah. `DEMO_SEED_PASSWORD` opsional (minimal 12 karakter); tanpa itu akun fixture mendapat password acak yang tidak diketahui. Seed menolak project/branch/database selain target P3 yang diverifikasi.
-6. Endpoint `/api/v1/dev/neon-status` nonaktif secara default. Set `ENABLE_DEV_ENDPOINTS=true` hanya di development; endpoint tetap 404 di production. `JWT_SECRET` belum diwajibkan sampai modul auth diimplementasikan.
+6. P4 auth: isi `JWT_SECRET` hanya di `.env` lokal atau secret manager, minimal 32 byte acak dalam hex/base64url (contoh aman: hasil generator kriptografis, jangan salin contoh ini menjadi secret). Tetapkan `APP_ORIGIN` pada origin aplikasi yang tepat (`http://localhost:5173` saat Vite dev proxy; HTTPS wajib di production). `JWT_EXPIRES_IN` harus `15m`. Gunakan secret berbeda di development dan production; backend gagal start jika tidak valid.
+7. Endpoint `/api/v1/dev/neon-status` nonaktif secara default. Set `ENABLE_DEV_ENDPOINTS=true` hanya di development; endpoint tetap 404 di production.
 
 ## Perintah (jalankan dari repo BE)
 ```bash
@@ -35,6 +36,13 @@ curl 'http://localhost:3000/api/v1/attendants?code=JKS-DEMO'
 
 `GET /api/v1/dev/neon-status` hanya aktif jika `NODE_ENV` bukan `production` **dan** `ENABLE_DEV_ENDPOINTS=true`; tidak melakukan operasi write. `neon:smoke` melakukan PUT/GET/DELETE Object Storage dan **tidak termasuk P3**; jalankan hanya dengan persetujuan terpisah.
 
+## Alur auth P4
+1. Browser same-origin memanggil `GET /api/v1/auth/csrf` dan menyimpan `data.csrfToken` hanya dalam memori. Cookie `jp_csrf` HttpOnly berisi ID pre-session, bukan token mentah.
+2. Kirim `Origin` yang sesuai dan `X-CSRF-Token` pada register/login. Registrasi tidak login otomatis. Login sukses memasang `jp_session` HttpOnly, menghapus pre-session, lalu FE **wajib** memanggil `GET /auth/csrf` lagi untuk token baru terikat sesi sebelum mutasi berikutnya.
+3. Logout membutuhkan token sesi (atau token pre-auth bila belum login), membatalkan sesi pada PostgreSQL, dan menghapus kedua cookie. JWT lama ditolak oleh `/auth/me` setelah logout.
+4. Semua auth response `no-store`. FE hanya boleh memiliki satu permintaan `GET /auth/csrf` aktif untuk konteks sesi yang sama; dua GET paralel merotasi hash sehingga respons yang datang lebih awal bisa kedaluwarsa. Setelah login, ambil token sesi baru; setelah logout, panggil GET lagi untuk token pra-auth baru. State CSRF disimpan sebagai hash SHA-256 pada PostgreSQL; cleanup expired berjalan dalam batch maksimal 100 baris per tabel per menit, tetapi validasi expiry tidak bergantung pada cleanup. Middleware `requireSession`, `requireSessionCsrf`, dan `requireRole` tersedia bagi modul BE berikutnya. Origin tetap diverifikasi server-side; CORS tidak menggantikannya.
+5. Rate limit awal memakai PostgreSQL bersama antar instance dengan fixed window sejak request pertama: login 10 kegagalan per email ternormalisasi/15 menit dan 30 percobaan per IP/15 menit, register 5 permintaan per IP/jam, CSRF GET 60 permintaan per IP/menit. Kuota akun dan IP terpisah; request ke-31/6/61 ditolak, sedangkan kegagalan kata sandi ke-10 diblokir. Semua percobaan login, termasuk berhasil atau CSRF tidak valid, menghitung kuota IP; register dan CSRF menghitung request termasuk yang tidak valid. Respons `429 RATE_LIMITED` membawa `Retry-After`, gangguan store menghasilkan 503. Key bucket adalah HMAC, bukan IP/email plaintext. Default Express tidak percaya proxy: atur `TRUSTED_PROXY_CIDRS` hanya ke CIDR ingress yang benar-benar tepercaya dan yang mengganti X-Forwarded-For; jika tidak diatur, semua pengguna di belakang proxy berbagi IP proxy.
+
 ## Catatan penting
 - `npm install` membuat `package-lock.json`. **Commit lockfile** setelah instalasi benar-benar berhasil; jangan merekayasa lockfile.
 - npm 12 memblokir install-script dependency secara default. `package.json` memuat `allowScripts` untuk `prisma`, `@prisma/engines`, `esbuild`, dan `argon2`; review ulang jika versi dependency berubah.
@@ -43,5 +51,5 @@ curl 'http://localhost:3000/api/v1/attendants?code=JKS-DEMO'
 - Schema menyimpan metadata bukti dan koordinat internal, tetapi batas foto 1-3, 10 MiB, validasi signature, status transition, kapasitas tim, dan kebijakan publikasi harus ditegakkan pada service P4+; belum ada endpoint yang menegakkannya.
 - Storage dan PostgreSQL bukan satu transaksi bersama. Upload laporan nanti harus memakai compensating delete jika pencatatan database gagal.
 - Kontrak lengkap untuk API akhir ada di `docs/openapi.yaml`. Endpoint yang baru tercantum dalam kontrak tetapi belum diimplementasikan harus dianggap **PLANNED**.
-- Auth dan token/cookie belum disambungkan; jangan menganggap demo endpoint sebagai contoh izin akses produksi.
+- Auth cookie dan token sudah tersambung pada endpoint `/auth/*`; fitur bisnis P4+ lain belum otomatis terlindungi sampai middleware auth/CSRF/RBAC diterapkan di setiap route privat.
 - Panduan penyiapan infrastruktur dan konfigurasi Neon tersedia di `docs/NEON_SETUP.md`.

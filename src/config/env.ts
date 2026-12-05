@@ -1,4 +1,5 @@
 import "dotenv/config";
+import { isIP } from "node:net";
 
 function clean(value: string | undefined): string | undefined {
   const trimmed = value?.trim();
@@ -23,12 +24,27 @@ function parsePort(value: string | undefined, fallback: number): number {
   return port;
 }
 
+export function trustedProxyCidrs(value: string | undefined): string[] {
+  if (!clean(value)) return [];
+  return value!.split(",").map(part => part.trim()).map(cidr => {
+    const [address, prefix, extra] = cidr.split("/");
+    const family = isIP(address);
+    const max = family === 4 ? 32 : family === 6 ? 128 : -1;
+    if (extra !== undefined || max < 0 || prefix === undefined || !/^\d+$/.test(prefix) || Number(prefix) > max) {
+      throw new Error("TRUSTED_PROXY_CIDRS harus daftar CIDR IP tepercaya yang spesifik.");
+    }
+    if (Number(prefix) === 0) throw new Error("TRUSTED_PROXY_CIDRS tidak boleh mencakup seluruh internet.");
+    return cidr;
+  });
+}
+
 const nodeEnv = clean(process.env.NODE_ENV) ?? "development";
 
 export const ENV = {
   nodeEnv,
   port: parsePort(process.env.PORT, 3000),
   corsOrigin: clean(process.env.CORS_ORIGIN) ?? "http://localhost:5173",
+  trustedProxyCidrs: trustedProxyCidrs(process.env.TRUSTED_PROXY_CIDRS),
   enableDevEndpoints: nodeEnv !== "production" && parseBoolean(process.env.ENABLE_DEV_ENDPOINTS),
   runtimeDatabaseUrl: firstDefined(process.env.DATABASE_URL_POOLED, process.env.DATABASE_URL),
   directDatabaseUrl: firstDefined(process.env.DIRECT_URL, process.env.DATABASE_URL),
@@ -70,4 +86,21 @@ export function requireStorageConfig() {
 
 export function validateBootstrapConfig(): void {
   requireRuntimeDatabaseUrl();
+  requireAuthConfig();
+}
+
+export function requireAuthConfig(values: { JWT_SECRET?: string; APP_ORIGIN?: string; NODE_ENV?: string; JWT_EXPIRES_IN?: string } = process.env) {
+  const raw = clean(values.JWT_SECRET);
+  const secret = raw && /^[a-fA-F0-9]{64,}$/.test(raw) && raw.length % 2 === 0
+    ? Buffer.from(raw, "hex")
+    : raw && /^[A-Za-z0-9_-]+={0,2}$/.test(raw) && raw.length % 4 !== 1
+      ? Buffer.from(raw, "base64url") : Buffer.alloc(0);
+  if (secret.length < 32 || !secret.some(byte => byte !== secret[0])) throw new Error("JWT_SECRET harus berupa minimal 32 byte acak dalam hex/base64url.");
+  if (values.JWT_EXPIRES_IN && values.JWT_EXPIRES_IN !== "15m") throw new Error("JWT_EXPIRES_IN harus 15m.");
+  const origin = clean(values.APP_ORIGIN) ?? (values.NODE_ENV === "production" ? undefined : "http://localhost:5173");
+  if (!origin) throw new Error("APP_ORIGIN harus diatur pada production.");
+  let parsed: URL;
+  try { parsed = new URL(origin); } catch { throw new Error("APP_ORIGIN tidak valid."); }
+  if (!(["http:", "https:"].includes(parsed.protocol)) || parsed.origin !== origin || parsed.username || parsed.password || (values.NODE_ENV === "production" && parsed.protocol !== "https:")) throw new Error("APP_ORIGIN harus origin HTTPS yang tepat pada production.");
+  return { secret, origin, secure: parsed.protocol === "https:" && values.NODE_ENV === "production" };
 }

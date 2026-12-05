@@ -78,9 +78,41 @@ model User {
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
-  reports     Report[]
-  statusLogs  ReportStatusLog[]
-  auditLogs   AuditLog[]
+  reports      Report[]
+  statusLogs   ReportStatusLog[]
+  auditLogs    AuditLog[]
+  authSessions AuthSession[]
+}
+
+model PreAuthCsrf {
+  idHash    String   @id @db.Char(64)
+  tokenHash String   @db.Char(64)
+  expiresAt DateTime @db.Timestamptz(3)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([expiresAt])
+}
+
+model AuthSession {
+  jtiHash       String    @id @db.Char(64)
+  userId        String
+  csrfTokenHash String?   @db.Char(64)
+  expiresAt     DateTime  @db.Timestamptz(3)
+  revokedAt     DateTime? @db.Timestamptz(3)
+  createdAt     DateTime  @default(now()) @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@index([expiresAt])
+}
+
+model RateLimitBucket {
+  keyHash   String   @id @db.Char(64)
+  count     Int
+  expiresAt DateTime @db.Timestamptz(3)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([expiresAt])
 }
 
 model ReportCategory {

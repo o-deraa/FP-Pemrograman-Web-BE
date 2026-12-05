@@ -2,6 +2,7 @@ erDiagram
     USER ||--o{ REPORT : submits
     USER ||--o{ REPORT_STATUS_LOG : changes
     USER ||--o{ AUDIT_LOG : audits
+    USER ||--o{ AUTH_SESSION : authenticates
     REPORT_CATEGORY ||--o{ REPORT : classifies
     PARKING_LOCATION ||--o{ REPORT : location_of
     PARKING_ATTENDANT ||--o{ REPORT : reported_attendant
@@ -17,6 +18,8 @@ erDiagram
     REPORT o|--o{ REPORT : recurrence_of
 
     USER { string id PK string email UK string role }
+    PRE_AUTH_CSRF { string idHash PK string tokenHash datetime expiresAt }
+    AUTH_SESSION { string jtiHash PK string userId FK string csrfTokenHash datetime expiresAt datetime revokedAt }
     REPORT_CATEGORY { string id PK string name }
     PARKING_LOCATION { string id PK string code UK string name string status string sourceType float latitude float longitude }
     PARKING_ATTENDANT { string id PK string code UK string name boolean isActive string sourceType }
