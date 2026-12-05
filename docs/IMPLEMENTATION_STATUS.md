@@ -8,7 +8,7 @@
 | Neon Object Storage adapter/smoke | YES (source only) | P3 did not perform Object Storage operations |
 | Fictional seed demo | YES (P3 executed twice) | 4 users, 5 categories, 8 locations, 12 attendants, 3 teams, 30 reports; no physical evidence |
 | Read-only parking locations & attendants | YES (HTTP tested) | Paginated public SIMULASI data, no auth yet |
-| JWT auth | NO | Planned |
+| JWT auth | YES (P4 backend) | Cookie-only 15m JWT, PostgreSQL session revocation, CSRF and role middleware; FE integration pending |
 | Upload report images in UI | NO | Planned |
 | Report CRUD/state machine/transactions | NO | Planned |
 | Dashboard monitoring | NO | Planned |
