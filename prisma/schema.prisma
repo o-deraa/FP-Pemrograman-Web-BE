@@ -58,6 +58,17 @@ enum EvidenceKind {
   TINDAK_LANJUT
 }
 
+enum LocationSource {
+  CAMERA_GPS
+  PHOTO_EXIF
+  DEVICE_GPS
+  MANUAL
+}
+
+enum SourceType {
+  SIMULASI
+}
+
 model User {
   id          String   @id @default(uuid())
   name        String
@@ -88,6 +99,7 @@ model ParkingLocation {
   latitude    Decimal        @db.Decimal(10, 7)
   longitude   Decimal        @db.Decimal(10, 7)
   status      LocationStatus @default(MENUNGGU_VERIFIKASI)
+  sourceType  SourceType     @default(SIMULASI)
   createdAt   DateTime       @default(now())
   updatedAt   DateTime       @updatedAt
 
@@ -102,6 +114,7 @@ model ParkingAttendant {
   code      String   @unique
   name      String
   isActive  Boolean  @default(true)
+  sourceType SourceType @default(SIMULASI)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -155,6 +168,12 @@ model Report {
   description          String           @db.Text
   latitude             Decimal          @db.Decimal(10, 7)
   longitude            Decimal          @db.Decimal(10, 7)
+  locationSource        LocationSource   @default(MANUAL)
+  locationNote          String?          @db.Text
+  locationConfirmed     Boolean          @default(false)
+  publishLocation       Boolean          @default(false)
+  publicLocationApprovedAt DateTime?
+  publicDescription    String?          @db.Text
   occurredAt           DateTime
   status               ReportStatus     @default(DIAJUKAN)
   rejectionReason      RejectionReason?
@@ -192,8 +211,9 @@ model ReportEvidence {
   id          String       @id @default(uuid())
   reportId    String
   kind        EvidenceKind @default(LAPORAN)
-  storageKey  String
+  storageKey  String       @unique
   mimeType    String
+  sizeBytes   Int
   createdAt   DateTime     @default(now())
 
   report Report @relation(fields: [reportId], references: [id], onDelete: Cascade)

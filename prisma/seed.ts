@@ -1,79 +1,94 @@
 import "dotenv/config";
+import { createHash, randomBytes } from "node:crypto";
 import argon2 from "argon2";
 import { db } from "../src/lib/prisma";
+
+// Stable UUID-format IDs derived only from fictional fixture keys.
+const id = (key: string) => {
+  const hex = createHash("sha256").update(`jaga-parkir-p3:${key}`).digest("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+};
 
 // FICTIONAL dataset. Idempotent via upsert. DO NOT run on production database.
 async function main() {
   if (process.env.NODE_ENV === "production") throw new Error("Seed demo dilarang pada NODE_ENV=production");
   if (process.env.ALLOW_DEMO_SEED !== "yes") throw new Error("Set ALLOW_DEMO_SEED=yes untuk mengizinkan seed di branch development");
   const pwd = process.env.DEMO_SEED_PASSWORD;
-  if (!pwd || pwd.length < 12) throw new Error("Isi DEMO_SEED_PASSWORD dengan password demo >=12 karakter pada .env (jangan commit)");
+  if (pwd && pwd.length < 12) throw new Error("DEMO_SEED_PASSWORD harus minimal 12 karakter");
   const prisma = db();
-  const hash = await argon2.hash(pwd, { type: argon2.argon2id });
+  const target = await prisma.$queryRaw<Array<{ project: string; branch: string; database: string }>>`
+    SELECT current_setting('neon.project_id', true) AS project,
+           current_setting('neon.branch_id', true) AS branch,
+           current_database() AS database`;
+  if (target[0]?.project !== "falling-pine-56793455" || target[0]?.branch !== "br-summer-feather-biw5tzqf" || target[0]?.database !== "neondb") {
+    throw new Error("Target seed bukan branch development Jaga Parkir yang disetujui");
+  }
+  // Without an explicit demo password, accounts get an unknown random password.
+  const hash = await argon2.hash(pwd ?? randomBytes(32).toString("hex"), { type: argon2.argon2id });
   const u = [
-    { id: "demo-user-admin", name: "Admin Simulasi", email: "admin@jagaparkir.test", role: "ADMIN" as const },
-    ...[1, 2, 3].map(n => ({ id: `demo-user-${n}`, name: `Warga Simulasi ${n}`, email: `warga${n}@jagaparkir.test`, role: "MASYARAKAT" as const })),
+    { id: id("user-admin"), name: "Admin Simulasi", email: "admin@jagaparkir.test", role: "ADMIN" as const },
+    ...[1, 2, 3].map(n => ({ id: id(`user-${n}`), name: `Warga Simulasi ${n}`, email: `warga${n}@jagaparkir.test`, role: "MASYARAKAT" as const })),
   ];
-  for (const x of u) await prisma.user.upsert({ where: { id: x.id }, create: { ...x, passwordHash: hash }, update: { name: x.name, role: x.role } });
+  for (const x of u) await prisma.user.upsert({ where: { id: x.id }, create: { ...x, passwordHash: hash }, update: {} });
   const categories = ["Pungutan tidak resmi", "Tarif tidak sesuai", "Pembayaran tidak sesuai ketentuan", "Parkir menghalangi akses", "Dugaan intimidasi"];
-  for (let i=0;i<categories.length;i++) await prisma.reportCategory.upsert({ where: { id: `demo-category-${i+1}` }, create: { id:`demo-category-${i+1}`, name: categories[i] }, update: { name: categories[i] } });
+  for (let i=0;i<categories.length;i++) await prisma.reportCategory.upsert({ where: { id: id(`category-${i+1}`) }, create: { id:id(`category-${i+1}`), name: categories[i] }, update: {} });
   for (let i=1;i<=8;i++) {
-    const id = `demo-location-${String(i).padStart(2,'0')}`;
-    await prisma.parkingLocation.upsert({ where: { id }, create: {
-      id, code:`LOC-DEMO-${String(i).padStart(2,'0')}`, name:`Titik Parkir Simulasi ${i}`,
+    const locationId = id(`location-${i}`);
+    await prisma.parkingLocation.upsert({ where: { id: locationId }, create: {
+      id:locationId, code:`LOC-DEMO-${String(i).padStart(2,'0')}`, name:`Titik Parkir Simulasi ${i}`,
       addressNote: "Data fiktif untuk keperluan akademik; bukan titik resmi Dishub",
-      latitude: -7.26 - (i * 0.003), longitude: 112.72 + (i*0.002), status: i===8 ? "MENUNGGU_VERIFIKASI" : "RESMI_AKTIF",
-    }, update: { name:`Titik Parkir Simulasi ${i}` } });
+      latitude: -7.26 - (i * 0.003), longitude: 112.72 + (i*0.002), status: i===8 ? "MENUNGGU_VERIFIKASI" : "RESMI_AKTIF", sourceType: "SIMULASI",
+    }, update: {} });
   }
   for (let i=1;i<=12;i++) {
-    const id = `demo-attendant-${String(i).padStart(2,'0')}`;
-    await prisma.parkingAttendant.upsert({ where: { id }, create: { id, code:`JKS-DEMO-${String(i).padStart(3,'0')}`, name:`Petugas Simulasi ${i}` }, update: { name:`Petugas Simulasi ${i}` } });
-    await prisma.attendantCard.upsert({ where: { id:`demo-card-${i}` }, create: {
-      id:`demo-card-${i}`, attendantId:id, cardNumber:`KTA-DEMO-${String(i).padStart(3,'0')}`,
+    const attendantId = id(`attendant-${i}`);
+    await prisma.parkingAttendant.upsert({ where: { id:attendantId }, create: { id:attendantId, code:`JKS-DEMO-${String(i).padStart(3,'0')}`, name:`Petugas Simulasi ${i}`, sourceType:"SIMULASI" }, update: {} });
+    await prisma.attendantCard.upsert({ where: { id:id(`card-${i}`) }, create: {
+      id:id(`card-${i}`), attendantId, cardNumber:`KTA-DEMO-${String(i).padStart(3,'0')}`,
       status: i===11 ? "DIBEKUKAN" : i===12 ? "DICABUT" : "AKTIF",
       validFrom: new Date('2026-01-01T00:00:00Z'), validUntil: new Date(i===10?'2026-06-30T00:00:00Z':'2027-12-31T00:00:00Z'),
     }, update: {} });
     const locNum=((i-1)%8)+1;
-    const assignmentId=`demo-placement-${i}`;
-    await prisma.attendantAssignment.upsert({ where: { id:assignmentId }, create: { id:assignmentId, attendantId:id, locationId:`demo-location-${String(locNum).padStart(2,'0')}`, startAt:new Date('2026-01-01T00:00:00Z') }, update: {} });
+    await prisma.attendantAssignment.upsert({ where: { id:id(`placement-${i}`) }, create: { id:id(`placement-${i}`), attendantId, locationId:id(`location-${locNum}`), startAt:new Date('2026-01-01T00:00:00Z') }, update: {} });
   }
-  for (let i=1;i<=3;i++) await prisma.team.upsert({ where: { id:`demo-team-${i}` }, create:{ id:`demo-team-${i}`, name:`Tim Pemeriksaan Simulasi ${i}`, maxActiveAssignments:5 }, update:{} });
+  for (let i=1;i<=3;i++) await prisma.team.upsert({ where: { id:id(`team-${i}`) }, create:{ id:id(`team-${i}`), name:`Tim Pemeriksaan Simulasi ${i}`, maxActiveAssignments:5 }, update:{} });
   const statuses = ["DIAJUKAN", "DITINJAU", "TERVERIFIKASI", "DITUGASKAN", "DITINDAKLANJUTI", "SELESAI", "DITOLAK"] as const;
   for (let i=1;i<=30;i++) {
-    const id=`demo-report-${String(i).padStart(3,'0')}`;
+    const reportId=id(`report-${i}`);
     const status=statuses[(i-1)%statuses.length];
     const duplicate=(status==="DITOLAK" && i>7);
-    const reference=duplicate ? 'demo-report-001' : null;
-    const sourceIndex = 1; // Semua duplikat simulasi menunjuk ke canonical valid #001
+    const canonical=duplicate ? i-2 : i;
+    const reference=duplicate ? id(`report-${canonical}`) : null;
     const info={ title:`Dugaan pelanggaran parkir simulasi ${i}`, description:`Data demo fiktif untuk pengujian proses bisnis dan dashboard (${i}).`,
       status, rejectionReason: duplicate ? "DUPLIKAT" as const : status==="DITOLAK" ? "BUKTI_TIDAK_MEMADAI" as const : null,
-      duplicateOfReportId: reference, parkingLocationId:`demo-location-${String((((duplicate?sourceIndex:i)-1)%8)+1).padStart(2,'0')}`,
-      categoryId:`demo-category-${(((duplicate?sourceIndex:i)-1)%5)+1}`, reporterId:`demo-user-${((i-1)%3)+1}`,
-      latitude:-7.26,longitude:112.72,occurredAt:new Date(Date.UTC(2026,10,1+(duplicate?sourceIndex:i)%27,10,0)),
+      duplicateOfReportId: reference, parkingLocationId:id(`location-${((canonical-1)%8)+1}`),
+      categoryId:id(`category-${((canonical-1)%5)+1}`), reporterId:id(`user-${((i-1)%3)+1}`),
+      latitude:-7.26,longitude:112.72,occurredAt:new Date(Date.UTC(2026,10,1+canonical%27,10,0)),
+      locationSource:"MANUAL" as const, locationConfirmed:true, publishLocation:false,
     };
-    await prisma.report.upsert({ where:{id}, create:{id, publicCode:`PW-DEMO-${String(i).padStart(3,'0')}`,...info}, update:{ title:info.title } });
+    await prisma.report.upsert({ where:{id:reportId}, create:{id:reportId, publicCode:`PW-DEMO-${String(i).padStart(3,'0')}`,...info}, update:{} });
     // Build realistic status history (no illegal status jumps in fixtures).
     const transitions = status === "DITOLAK"
       ? ["DIAJUKAN", "DITINJAU", "DITOLAK"] as const
       : (["DIAJUKAN", "DITINJAU", "TERVERIFIKASI", "DITUGASKAN", "DITINDAKLANJUTI", "SELESAI"] as const)
           .slice(0, ["DIAJUKAN", "DITINJAU", "TERVERIFIKASI", "DITUGASKAN", "DITINDAKLANJUTI", "SELESAI"].indexOf(status)+1);
     for (let j=0;j<transitions.length;j++) {
-      await prisma.reportStatusLog.upsert({where:{id:`demo-log-${i}-${j}`},create:{
-        id:`demo-log-${i}-${j}`, reportId:id, actorId: 'demo-user-admin',
+      await prisma.reportStatusLog.upsert({where:{id:id(`log-${i}-${j}`)},create:{
+        id:id(`log-${i}-${j}`), reportId, actorId: id("user-admin"),
         fromStatus: j===0 ? null : transitions[j-1], toStatus:transitions[j],
-        note: status==='DITOLAK' && j===transitions.length-1 ? (duplicate ? 'Simulasi duplikat dari laporan kanonis #001':'Bukti tidak memadai (simulasi)') : 'Perubahan status simulasi',
+        note: status==='DITOLAK' && j===transitions.length-1 ? (duplicate ? `Simulasi duplikat dari laporan kanonis #${canonical}`:'Bukti tidak memadai (simulasi)') : 'Perubahan status simulasi',
       },update:{}});
     }
     if (["DITUGASKAN", "DITINDAKLANJUTI", "SELESAI"].includes(status)) {
-      await prisma.reportTeamAssignment.upsert({where:{id:`demo-assign-${i}`}, create:{
-        id:`demo-assign-${i}`,reportId:id,teamId:`demo-team-${((i-1)%3)+1}`,
+      await prisma.reportTeamAssignment.upsert({where:{id:id(`assign-${i}`)}, create:{
+        id:id(`assign-${i}`),reportId,teamId:id(`team-${((i-1)%3)+1}`),
         status: status==='SELESAI' ? 'SELESAI':'AKTIF',
         completedAt: status==='SELESAI' ? new Date('2026-12-01T10:00:00Z') : null,
         note:'Penugasan fiktif seed',
       },update:{}});
     }
   }
-  console.log("Seed simulasi: 4 users, 8 locations, 12 attendants/KTA, 30 reports, status timeline + assignments (idempotent). Tidak ada akun resmi.");
+  console.log("Seed simulasi: 4 users, 5 categories, 8 locations, 12 attendants/KTA/placements, 3 teams, 30 reports + timeline/assignments. Fixture laporan tidak memiliki foto fisik.");
   await prisma.$disconnect();
 }
 main().catch(() => { console.error("Seed gagal. Pastikan database development sudah dimigrasi dan semua variabel sudah benar."); process.exitCode=1; });

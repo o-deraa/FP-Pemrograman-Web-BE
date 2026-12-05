@@ -46,10 +46,10 @@ app.get("/api/v1/parking-locations", async (req, res) => {
     };
     const prisma = db();
     const [result,total] = await Promise.all([
-      prisma.parkingLocation.findMany({ where, select: { id: true, code: true, name: true, status: true, latitude: true, longitude: true, addressNote: true }, orderBy: { code: "asc" }, skip, take: limit }),
+      prisma.parkingLocation.findMany({ where, select: { id: true, code: true, name: true, status: true, sourceType: true, latitude: true, longitude: true, addressNote: true }, orderBy: { code: "asc" }, skip, take: limit }),
       prisma.parkingLocation.count({ where }),
     ]);
-    res.json({ data: result.map(x => ({ ...x, latitude: Number(x.latitude), longitude: Number(x.longitude), sourceType: "SIMULASI" })), meta: { pagination: { page, limit, total, totalPages: Math.ceil(total/limit) } } });
+    res.json({ data: result.map(x => ({ ...x, latitude: Number(x.latitude), longitude: Number(x.longitude) })), meta: { pagination: { page, limit, total, totalPages: Math.ceil(total/limit) } } });
   } catch { res.status(503).json({ error: { code: "DATABASE_UNAVAILABLE", message: "Data lokasi belum bisa diakses." } }); }
 });
 
@@ -70,7 +70,7 @@ app.get("/api/v1/attendants", async (req, res) => {
       prisma.parkingAttendant.findMany({
         where,
         select: {
-          id: true, code: true, name: true, isActive: true,
+          id: true, code: true, name: true, isActive: true, sourceType: true,
           cards: { select: { status: true, validFrom: true, validUntil: true }, orderBy: { validUntil: "desc" }, take: 1 },
           assignments: {
             where: { startAt: { lte: now }, OR: [{ endAt: null }, { endAt: { gt: now } }] },
@@ -81,7 +81,7 @@ app.get("/api/v1/attendants", async (req, res) => {
       }),
       prisma.parkingAttendant.count({ where }),
     ]);
-    res.json({ data: result.map(({ cards, assignments, ...a }) => ({ ...a, cardStatus: cards[0]?.status ?? null, currentLocations: assignments.map(x => x.location), sourceType: "SIMULASI" })), meta: { pagination: { page, limit, total, totalPages: Math.ceil(total/limit) } } });
+    res.json({ data: result.map(({ cards, assignments, ...a }) => ({ ...a, cardStatus: cards[0]?.status ?? null, currentLocations: assignments.map(x => x.location) })), meta: { pagination: { page, limit, total, totalPages: Math.ceil(total/limit) } } });
   } catch { res.status(503).json({ error: { code: "DATABASE_UNAVAILABLE", message: "Data jukir belum bisa diakses." } }); }
 });
 
