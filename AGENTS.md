@@ -2,6 +2,14 @@
 
 Instruksi ini berada langsung di repository untuk membantu coding agent selama pengembangan. File ini boleh di-commit dan di-push bersama project menurut keputusan tim. Jangan commit secret, token, data identitas asli, `.env`, atau kredensial Neon. Bila kampus mempunyai aturan pengungkapan AI, patuhi aturan tersebut.
 
+## Mandatory Jaga Parkir onboarding
+
+Before editing, read `/PROJECT.md` and your assigned `/docs/team/0X-....md`.
+Follow `PROJECT.md` §0 and §8 strictly. If member identity, personal branch name,
+or current task is not explicitly provided, ask the user first and remain read-only.
+Never work directly on `main`; never commit, push, create PR, or merge without
+appropriate explicit approval. Repo scan does not authorize changes.
+
 > **Penting:** Starter sudah memiliki kode awal. Baca struktur file dan dokumen `docs/IMPLEMENTATION_STATUS.md` (backend) / `README.md` (frontend) sebelum menjalankan instruksi bootstrap lama di bawah. Jangan timpa kode yang sudah ada.
 
 ---
