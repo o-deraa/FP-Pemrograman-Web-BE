@@ -43,7 +43,7 @@ export const DEFAULTS = {
   maxPageSize: 100,
   defaultTeamCapacityForSeed: 5,
   maxEvidenceFiles: 3,
-  maxEvidenceFileBytes: 2 * 1024 * 1024,
+  maxEvidenceFileBytes: 10 * 1024 * 1024,
   duplicateCandidateRadiusMeters: 50,
   duplicateCandidateWindowHours: 24,
   dashboardPollingIntervalMs: 30_000,

@@ -1,13 +1,14 @@
 openapi: 3.1.1
 info:
   title: Jaga Parkir API
-  version: 0.1.0
-  description: Kontrak awal API dua repo Jaga Parkir. Simulated data only. OpenAPI is SOURCE OF TRUTH. Role permissions are enforced server-side, not by OpenAPI bearerAuth alone.
+  version: 0.2.0
+  description: Kontrak API simulasi Jaga Parkir. Cookie jp_session HttpOnly dipakai pada origin yang sama; otorisasi per objek dan peran ditegakkan server-side. Semua mutasi memerlukan X-CSRF-Token dari GET /auth/csrf (JSON), bukan dari cookie HttpOnly. Server memvalidasi Origin terhadap origin aplikasi; jika Origin tidak ada, validasi Referer same-origin (keduanya tidak ada = gagal). Server membandingkan hash token secara konstan terhadap hash tersimpan untuk konteks jp_csrf pra-auth atau jti jp_session aktif, mengecek expiry dan tidak menerima token pra-auth untuk sesi login. Token tidak ada, tidak cocok, kedaluwarsa, konteks salah, atau origin tidak sama menghasilkan 403 CSRF_INVALID tanpa side effect; GET /auth/csrf dapat dipanggil lagi untuk token baru. Mutasi privat tanpa sesi valid menghasilkan 401 UNAUTHENTICATED setelah pemeriksaan CSRF, kecuali logout yang menerima token pra-auth.
+security: []
 servers:
+- url: /api/v1
+  description: Same-origin deployment
 - url: http://localhost:3000/api/v1
   description: Local development
-- url: https://api.example.invalid/api/v1
-  description: Placeholder only - replace at deployment
 tags:
 - name: system
 - name: auth
@@ -46,11 +47,48 @@ paths:
                       timestamp:
                         type: string
                         format: date-time
+  /auth/csrf:
+    get:
+      tags:
+      - auth
+      summary: Ambil token CSRF untuk sesi saat ini atau pra-auth
+      description: Tanpa jp_session, server membuat pre-session acak pada cookie jp_csrf (opaque ID; HttpOnly Path=/api/v1 SameSite=Lax Max-Age=900, Secure pada HTTPS production) dan menyimpan hash token CSRF acak yang terikat pada ID itu dalam store server bersama dengan expiry 15 menit. Dengan sesi valid, simpan hash token yang terikat pada JWT jti sesi di store server sampai JWT kedaluwarsa. GET ini merotasi token pada konteks yang sama dan mengembalikan token mentah hanya di JSON, bukan cookie; token lama langsung invalid. Store harus bersama lintas instance, tidak menyimpan token mentah dan kedaluwarsa secara otomatis. Tanpa cookie autentikasi endpoint ini tetap bekerja. Respons no-store.
+      security: []
+      responses:
+        '200':
+          description: CSRF token
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+            Set-Cookie:
+              description: jp_csrf=<opaque pre-session ID>; HttpOnly; Path=/api/v1; SameSite=Lax; Max-Age=900; Secure pada HTTPS production. Tidak dikirim jika sesi sudah aktif.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [csrfToken]
+                    properties:
+                      csrfToken:
+                        type: string
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /auth/register:
     post:
+      security: []
+      parameters:
+      - $ref: '#/components/parameters/CsrfToken'
       tags:
       - auth
       summary: Daftar akun masyarakat
+      description: Gunakan token pra-auth dari GET /auth/csrf. Registrasi tidak membuat sesi login dan tidak mengatur jp_session; token pra-auth tetap berlaku sampai rotasi atau expiry. Jika jp_session valid masih aktif, kembalikan 409 SESSION_ACTIVE; logout dahulu sebelum registrasi.
       requestBody:
         required: true
         content:
@@ -92,29 +130,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
         '401':
-          description: Unauthenticated
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Unauthenticated'
         '403':
-          description: Forbidden
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Forbidden'
         '404':
-          description: Not Found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/NotFound'
         '409':
-          description: Business conflict
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Conflict'
         '422':
           description: Validation error
           content:
@@ -126,6 +148,10 @@ paths:
       tags:
       - auth
       summary: Login dengan email/password
+      description: Gunakan token pra-auth dari GET /auth/csrf; jika jp_session valid masih aktif, kembalikan 409 SESSION_ACTIVE dan logout dahulu sebelum login akun lain. Pada login sukses server menghapus state pre-session dan cookie jp_csrf, membuat JWT baru dengan jti acak, dan menginvalidasi token CSRF sesi sebelumnya jika ada. Panggil GET /auth/csrf lagi untuk token baru terikat jti sebelum mutasi berikutnya; token lama ditolak. Tidak ada token bearer dalam body.
+      security: []
+      parameters:
+      - $ref: '#/components/parameters/CsrfToken'
       requestBody:
         required: true
         content:
@@ -144,29 +170,27 @@ paths:
                   minLength: 1
       responses:
         '200':
-          description: Success
+          description: Session created
+          headers:
+            Set-Cookie:
+              description: jp_session=<opaque JWT>; HttpOnly; Path=/api/v1; SameSite=Lax; Max-Age=900; Secure pada HTTPS production. Expires setelah 15 menit; jangan simpan JWT di browser storage.
+              schema:
+                type: string
           content:
             application/json:
               schema:
                 type: object
-                required:
-                - data
+                required: [data]
                 properties:
                   data:
                     type: object
-                    required:
-                    - accessToken
-                    - tokenType
-                    - user
+                    required: [user, expiresAt]
                     properties:
-                      accessToken:
-                        type: string
-                      tokenType:
-                        type: string
-                        enum:
-                        - Bearer
                       user:
                         $ref: '#/components/schemas/User'
+                      expiresAt:
+                        type: string
+                        format: date-time
         '400':
           description: Bad Request
           content:
@@ -174,35 +198,38 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
         '401':
-          description: Unauthenticated
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Unauthenticated'
         '403':
-          description: Forbidden
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Forbidden'
         '404':
-          description: Not Found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/NotFound'
         '409':
-          description: Business conflict
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Conflict'
         '422':
           description: Validation error
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+  /auth/logout:
+    post:
+      tags:
+      - auth
+      summary: Akhiri sesi
+      description: X-CSRF-Token wajib. Dengan sesi aktif gunakan token terikat jti; tanpa sesi aktif (termasuk JWT kedaluwarsa) ambil token pra-auth baru lewat GET /auth/csrf dan gunakan token itu. Dengan CSRF valid, selalu 204, invalidasi state CSRF pre-session dan jti yang aktif bila ada, lalu hapus jp_session serta jp_csrf. Token CSRF lama tidak berlaku; untuk login ulang ambil pre-session baru. Origin/Referer wajib same-origin.
+      parameters:
+      - $ref: '#/components/parameters/CsrfToken'
+      security: []
+      responses:
+        '204':
+          description: Cookie sesi dihapus, tanpa body
+          headers:
+            Set-Cookie:
+              description: jp_session=; HttpOnly; Path=/api/v1; SameSite=Lax; Max-Age=0; Secure pada HTTPS production. jp_csrf juga dihapus dengan atribut path yang sama.
+              schema:
+                type: string
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /auth/me:
     get:
       tags:
@@ -227,29 +254,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
         '401':
-          description: Unauthenticated
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Unauthenticated'
         '403':
-          description: Forbidden
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Forbidden'
         '404':
-          description: Not Found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/NotFound'
         '409':
-          description: Business conflict
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Conflict'
         '422':
           description: Validation error
           content:
@@ -257,7 +268,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
       security:
-      - bearerAuth: []
+      - cookieAuth: []
   /report-categories:
     get:
       tags:
@@ -281,6 +292,8 @@ paths:
       tags:
       - master
       summary: Tambah kategori (ADMIN)
+      parameters:
+      - $ref: '#/components/parameters/CsrfToken'
       requestBody:
         required: true
         content:
@@ -312,29 +325,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
         '401':
-          description: Unauthenticated
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Unauthenticated'
         '403':
-          description: Forbidden
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Forbidden'
         '404':
-          description: Not Found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/NotFound'
         '409':
-          description: Business conflict
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Conflict'
         '422':
           description: Validation error
           content:
@@ -342,7 +339,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
       security:
-      - bearerAuth: []
+      - cookieAuth: []
   /report-categories/{id}:
     patch:
       tags:
@@ -355,6 +352,7 @@ paths:
         required: true
         schema:
           $ref: '#/components/schemas/Id'
+      - $ref: '#/components/parameters/CsrfToken'
       requestBody:
         required: true
         content:
@@ -387,29 +385,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
         '401':
-          description: Unauthenticated
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Unauthenticated'
         '403':
-          description: Forbidden
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Forbidden'
         '404':
-          description: Not Found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/NotFound'
         '409':
-          description: Business conflict
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Conflict'
         '422':
           description: Validation error
           content:
@@ -417,7 +399,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
       security:
-      - bearerAuth: []
+      - cookieAuth: []
   /parking-locations:
     get:
       tags:
@@ -475,6 +457,8 @@ paths:
       tags:
       - locations
       summary: Tambah lokasi (ADMIN)
+      parameters:
+      - $ref: '#/components/parameters/CsrfToken'
       requestBody:
         required: true
         content:
@@ -523,29 +507,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
         '401':
-          description: Unauthenticated
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Unauthenticated'
         '403':
-          description: Forbidden
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Forbidden'
         '404':
-          description: Not Found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/NotFound'
         '409':
-          description: Business conflict
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Conflict'
         '422':
           description: Validation error
           content:
@@ -553,7 +521,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
       security:
-      - bearerAuth: []
+      - cookieAuth: []
   /parking-locations/{id}:
     get:
       tags:
@@ -579,6 +547,7 @@ paths:
       summary: Edit atau nonaktifkan lokasi (ADMIN)
       parameters:
       - *id001
+      - $ref: '#/components/parameters/CsrfToken'
       requestBody:
         required: true
         content:
@@ -613,29 +582,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
         '401':
-          description: Unauthenticated
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Unauthenticated'
         '403':
-          description: Forbidden
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Forbidden'
         '404':
-          description: Not Found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/NotFound'
         '409':
-          description: Business conflict
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Conflict'
         '422':
           description: Validation error
           content:
@@ -643,7 +596,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
       security:
-      - bearerAuth: []
+      - cookieAuth: []
   /attendants:
     get:
       tags:
@@ -707,6 +660,8 @@ paths:
       tags:
       - attendants
       summary: Tambah jukir (ADMIN)
+      parameters:
+      - $ref: '#/components/parameters/CsrfToken'
       requestBody:
         required: true
         content:
@@ -742,29 +697,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
         '401':
-          description: Unauthenticated
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Unauthenticated'
         '403':
-          description: Forbidden
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Forbidden'
         '404':
-          description: Not Found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/NotFound'
         '409':
-          description: Business conflict
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Conflict'
         '422':
           description: Validation error
           content:
@@ -772,7 +711,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
       security:
-      - bearerAuth: []
+      - cookieAuth: []
   /attendants/{id}:
     get:
       tags:
@@ -798,6 +737,7 @@ paths:
       summary: Edit jukir (ADMIN)
       parameters:
       - *id001
+      - $ref: '#/components/parameters/CsrfToken'
       requestBody:
         required: true
         content:
@@ -830,29 +770,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
         '401':
-          description: Unauthenticated
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Unauthenticated'
         '403':
-          description: Forbidden
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Forbidden'
         '404':
-          description: Not Found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/NotFound'
         '409':
-          description: Business conflict
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Conflict'
         '422':
           description: Validation error
           content:
@@ -860,7 +784,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
       security:
-      - bearerAuth: []
+      - cookieAuth: []
   /attendants/{id}/verification:
     get:
       tags:
@@ -899,6 +823,7 @@ paths:
       summary: Catat KTA (ADMIN)
       parameters:
       - *id001
+      - $ref: '#/components/parameters/CsrfToken'
       requestBody:
         required: true
         content:
@@ -941,29 +866,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
         '401':
-          description: Unauthenticated
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Unauthenticated'
         '403':
-          description: Forbidden
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Forbidden'
         '404':
-          description: Not Found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/NotFound'
         '409':
-          description: Business conflict
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Conflict'
         '422':
           description: Validation error
           content:
@@ -971,7 +880,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
       security:
-      - bearerAuth: []
+      - cookieAuth: []
   /attendants/{id}/cards/{cardId}:
     patch:
       tags:
@@ -984,6 +893,7 @@ paths:
         required: true
         schema:
           $ref: '#/components/schemas/Id'
+      - $ref: '#/components/parameters/CsrfToken'
       requestBody:
         required: true
         content:
@@ -1016,29 +926,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
         '401':
-          description: Unauthenticated
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Unauthenticated'
         '403':
-          description: Forbidden
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Forbidden'
         '404':
-          description: Not Found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/NotFound'
         '409':
-          description: Business conflict
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Conflict'
         '422':
           description: Validation error
           content:
@@ -1046,7 +940,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
       security:
-      - bearerAuth: []
+      - cookieAuth: []
   /attendants/{id}/placements:
     post:
       tags:
@@ -1054,6 +948,7 @@ paths:
       summary: Tempatkan jukir (ADMIN)
       parameters:
       - *id001
+      - $ref: '#/components/parameters/CsrfToken'
       requestBody:
         required: true
         content:
@@ -1088,29 +983,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
         '401':
-          description: Unauthenticated
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Unauthenticated'
         '403':
-          description: Forbidden
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Forbidden'
         '404':
-          description: Not Found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/NotFound'
         '409':
-          description: Business conflict
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Conflict'
         '422':
           description: Validation error
           content:
@@ -1118,7 +997,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
       security:
-      - bearerAuth: []
+      - cookieAuth: []
   /attendants/{id}/placements/{placementId}/end:
     post:
       tags:
@@ -1131,6 +1010,7 @@ paths:
         required: true
         schema:
           $ref: '#/components/schemas/Id'
+      - $ref: '#/components/parameters/CsrfToken'
       requestBody:
         required: true
         content:
@@ -1162,29 +1042,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
         '401':
-          description: Unauthenticated
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Unauthenticated'
         '403':
-          description: Forbidden
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Forbidden'
         '404':
-          description: Not Found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/NotFound'
         '409':
-          description: Business conflict
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Conflict'
         '422':
           description: Validation error
           content:
@@ -1192,7 +1056,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
       security:
-      - bearerAuth: []
+      - cookieAuth: []
   /teams:
     get:
       tags:
@@ -1219,29 +1083,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
         '401':
-          description: Unauthenticated
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Unauthenticated'
         '403':
-          description: Forbidden
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Forbidden'
         '404':
-          description: Not Found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/NotFound'
         '409':
-          description: Business conflict
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Conflict'
         '422':
           description: Validation error
           content:
@@ -1249,11 +1097,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
       security:
-      - bearerAuth: []
+      - cookieAuth: []
     post:
       tags:
       - teams
       summary: Tambah tim (ADMIN)
+      parameters:
+      - $ref: '#/components/parameters/CsrfToken'
       requestBody:
         required: true
         content:
@@ -1289,29 +1139,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
         '401':
-          description: Unauthenticated
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Unauthenticated'
         '403':
-          description: Forbidden
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Forbidden'
         '404':
-          description: Not Found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/NotFound'
         '409':
-          description: Business conflict
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Conflict'
         '422':
           description: Validation error
           content:
@@ -1319,7 +1153,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
       security:
-      - bearerAuth: []
+      - cookieAuth: []
   /teams/{id}:
     patch:
       tags:
@@ -1327,6 +1161,7 @@ paths:
       summary: Edit tim (ADMIN)
       parameters:
       - *id001
+      - $ref: '#/components/parameters/CsrfToken'
       requestBody:
         required: true
         content:
@@ -1362,29 +1197,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
         '401':
-          description: Unauthenticated
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Unauthenticated'
         '403':
-          description: Forbidden
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Forbidden'
         '404':
-          description: Not Found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/NotFound'
         '409':
-          description: Business conflict
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Conflict'
         '422':
           description: Validation error
           content:
@@ -1392,13 +1211,16 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
       security:
-      - bearerAuth: []
+      - cookieAuth: []
   /reports:
     get:
       tags:
       - reports
       summary: 'Daftar laporan: search/filter/sort/pagination (public sanitized)'
-      description: Detail sensitif hanya untuk owner dan ADMIN. `mine=true` wajib autentikasi.
+      description: mine=true membutuhkan cookie sesi MASYARAKAT dan hanya mengembalikan OwnerReportSummary milik pelapor (admin memakai antrean publik atau detail admin). Tanpa mine=true semua peran menerima PublicReportSummary; laporan arsip tidak tampil. Tidak ada koordinat presisi pada status awal atau DITOLAK. occurredFrom/occurredTo adalah batas waktu kejadian inklusif; format salah atau rentang terbalik 400.
+      security:
+      - {}
+      - cookieAuth: []
       parameters:
       - name: search
         in: query
@@ -1425,6 +1247,18 @@ paths:
         required: false
         schema:
           type: boolean
+      - name: occurredFrom
+        in: query
+        description: Inclusive lower bound on occurredAt (ISO 8601 date-time).
+        schema:
+          type: string
+          format: date-time
+      - name: occurredTo
+        in: query
+        description: Inclusive upper bound on occurredAt (ISO 8601 date-time); must not precede occurredFrom.
+        schema:
+          type: string
+          format: date-time
       - name: sortBy
         in: query
         required: false
@@ -1473,7 +1307,11 @@ paths:
                   data:
                     type: array
                     items:
-                      $ref: '#/components/schemas/ReportSummary'
+                      oneOf:
+                      - $ref: '#/components/schemas/PublicReportSummary'
+                      - $ref: '#/components/schemas/OwnerReportSummary'
+                      discriminator:
+                        propertyName: view
                   meta:
                     type: object
                     required:
@@ -1481,11 +1319,19 @@ paths:
                     properties:
                       pagination:
                         $ref: '#/components/schemas/Pagination'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
     post:
       tags:
       - reports
       summary: Buat laporan (MASYARAKAT) + foto; default DIAJUKAN
-      description: Content-Type multipart/form-data. Foto disimpan oleh Express pada private Neon Object Storage (S3-compatible), metadata di Neon PostgreSQL; maksimum 3 foto x 2 MiB. S3 upload memerlukan cleanup kompensasi jika DB gagal. Jangan set boundary manual pada fetch.
+      description: Content-Type multipart/form-data; evidenceFiles dikirim sebagai 1-3 part berulang. JPEG/PNG/WebP diverifikasi berdasarkan signature, maksimum 10485760 byte per file input sebelum pemrosesan dan 31457280 byte total tiga foto (tanpa overhead multipart); 413 bila melebihi. Parser multipart harus mengizinkan overhead request secara terpisah dan membatasi penggunaan memori. P6 menggunakan Sharp dengan batas resource untuk menghapus EXIF sensitif sebelum penyimpanan privat; metadata di PostgreSQL dan upload gagal dikompensasi. Koordinat otomatis dapat dipilih dari CAMERA_GPS, PHOTO_EXIF, atau DEVICE_GPS; koreksi manual selalu menjadi koordinat akhir dan locationSource MANUAL. Pelapor wajib mengonfirmasi posisi akhir, bukan hanya metadata foto. Jangan set boundary manual pada fetch.
+      parameters:
+      - $ref: '#/components/parameters/CsrfToken'
       requestBody:
         required: true
         content:
@@ -1499,6 +1345,8 @@ paths:
               - occurredAt
               - latitude
               - longitude
+              - locationSource
+              - locationConfirmed
               - evidenceFiles
               properties:
                 title:
@@ -1526,6 +1374,14 @@ paths:
                   type: number
                   minimum: -180
                   maximum: 180
+                locationSource:
+                  $ref: '#/components/schemas/ReportLocationSource'
+                locationConfirmed:
+                  type: boolean
+                  enum: [true]
+                locationNote:
+                  type: string
+                  maxLength: 1000
                 evidenceFiles:
                   type: array
                   minItems: 1
@@ -1533,18 +1389,21 @@ paths:
                   items:
                     type: string
                     format: binary
+                    description: JPEG, PNG, atau WebP; file input maksimum 10485760 byte sebelum pemrosesan.
+            encoding:
+              evidenceFiles:
+                contentType: image/jpeg, image/png, image/webp
       responses:
         '201':
-          description: Success
+          description: Created, owner view
           content:
             application/json:
               schema:
                 type: object
-                required:
-                - data
+                required: [data]
                 properties:
                   data:
-                    $ref: '#/components/schemas/ReportDetail'
+                    $ref: '#/components/schemas/OwnerReportDetail'
         '400':
           description: Bad Request
           content:
@@ -1552,42 +1411,29 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
         '401':
-          description: Unauthenticated
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Unauthenticated'
         '403':
-          description: Forbidden
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Forbidden'
         '404':
-          description: Not Found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/NotFound'
         '409':
-          description: Business conflict
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Conflict'
         '422':
           description: Validation error
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
       security:
-      - bearerAuth: []
+      - cookieAuth: []
   /reports/duplicate-candidates:
     get:
       tags:
       - reports
       summary: Saran duplikat untuk ADMIN (bukan penolakan otomatis)
+      description: Hasil adalah saran untuk review manual dan tidak menolak laporan secara otomatis; hanya kandidat kanonis dengan status TERVERIFIKASI atau tahap sesudahnya.
       parameters:
       - name: reportId
         in: query
@@ -1607,7 +1453,7 @@ paths:
                   data:
                     type: array
                     items:
-                      $ref: '#/components/schemas/ReportSummary'
+                      $ref: '#/components/schemas/PublicReportSummary'
         '400':
           description: Bad Request
           content:
@@ -1615,29 +1461,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
         '401':
-          description: Unauthenticated
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Unauthenticated'
         '403':
-          description: Forbidden
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Forbidden'
         '404':
-          description: Not Found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/NotFound'
         '409':
-          description: Business conflict
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Conflict'
         '422':
           description: Validation error
           content:
@@ -1645,13 +1475,16 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
       security:
-      - bearerAuth: []
+      - cookieAuth: []
   /reports/{id}:
     get:
       tags:
       - reports
       summary: Detail laporan sesuai hak akses; public sanitized
-      description: Field sensitif dalam ReportDetail harus disembunyikan dari viewer publik, cek authorization objek.
+      security:
+      - {}
+      - cookieAuth: []
+      description: PUBLIC hanya menerima PublicReportDetail, owner hanya untuk laporan sendiri menerima OwnerReportDetail, ADMIN menerima AdminReportDetail. Otorisasi objek dilakukan server; laporan privat yang tidak boleh diketahui viewer menghasilkan 404.
       parameters:
       - *id001
       responses:
@@ -1661,18 +1494,33 @@ paths:
             application/json:
               schema:
                 type: object
-                required:
-                - data
+                required: [data]
                 properties:
                   data:
-                    $ref: '#/components/schemas/ReportDetail'
+                    oneOf:
+                    - $ref: '#/components/schemas/PublicReportDetail'
+                    - $ref: '#/components/schemas/OwnerReportDetail'
+                    - $ref: '#/components/schemas/AdminReportDetail'
+                    discriminator:
+                      propertyName: view
+                      mapping:
+                        PUBLIC: '#/components/schemas/PublicReportDetail'
+                        OWNER: '#/components/schemas/OwnerReportDetail'
+                        ADMIN: '#/components/schemas/AdminReportDetail'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
     patch:
       tags:
       - reports
       summary: Edit laporan sendiri hanya bila DIAJUKAN (MASYARAKAT)
-      description: Backend memeriksa reporterId + status DIAJUKAN. Catat audit update.
+      description: Backend memeriksa reporterId + status DIAJUKAN. Jika koordinat diubah, wajib kirim latitude/longitude bersama locationSource MANUAL dan locationConfirmed true. Perubahan description menghapus persetujuan publicDescription lama; admin harus memoderasi ulang sebelum teks publik muncul. Catat audit update. Status lain menghasilkan 409 INVALID_STATUS_TRANSITION.
       parameters:
       - *id001
+      - $ref: '#/components/parameters/CsrfToken'
       requestBody:
         required: true
         content:
@@ -1694,6 +1542,33 @@ paths:
                   format: date-time
                 categoryId:
                   $ref: '#/components/schemas/Id'
+                latitude:
+                  type: number
+                  minimum: -90
+                  maximum: 90
+                longitude:
+                  type: number
+                  minimum: -180
+                  maximum: 180
+                locationSource:
+                  $ref: '#/components/schemas/ReportLocationSource'
+                locationNote:
+                  type: string
+                  maxLength: 1000
+                locationConfirmed:
+                  type: boolean
+                  enum: [true]
+              dependentRequired:
+                latitude: [longitude, locationSource, locationConfirmed]
+                longitude: [latitude, locationSource, locationConfirmed]
+              if:
+                anyOf:
+                - required: [latitude]
+                - required: [longitude]
+              then:
+                properties:
+                  locationSource:
+                    const: MANUAL
       responses:
         '200':
           description: Success
@@ -1705,7 +1580,7 @@ paths:
                 - data
                 properties:
                   data:
-                    $ref: '#/components/schemas/ReportDetail'
+                    $ref: '#/components/schemas/OwnerReportDetail'
         '400':
           description: Bad Request
           content:
@@ -1713,29 +1588,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
         '401':
-          description: Unauthenticated
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Unauthenticated'
         '403':
-          description: Forbidden
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Forbidden'
         '404':
-          description: Not Found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/NotFound'
         '409':
-          description: Business conflict
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Conflict'
         '422':
           description: Validation error
           content:
@@ -1743,14 +1602,15 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
       security:
-      - bearerAuth: []
+      - cookieAuth: []
     delete:
       tags:
       - reports
       summary: Hapus/arsipkan laporan sendiri hanya jika DIAJUKAN (MASYARAKAT)
-      description: Soft delete dengan deletedAt; jangan hapus audit/evidence historis secara fisik. Data yang diarsipkan dikecualikan dari list/dashboard.
+      description: Soft delete dengan deletedAt; jangan hapus audit/evidence historis secara fisik. Data yang diarsipkan dikecualikan dari list/dashboard. Status lain 409 INVALID_STATUS_TRANSITION.
       parameters:
       - *id001
+      - $ref: '#/components/parameters/CsrfToken'
       responses:
         '204':
           description: No content
@@ -1761,29 +1621,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
         '401':
-          description: Unauthenticated
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Unauthenticated'
         '403':
-          description: Forbidden
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Forbidden'
         '404':
-          description: Not Found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/NotFound'
         '409':
-          description: Business conflict
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Conflict'
         '422':
           description: Validation error
           content:
@@ -1791,12 +1635,16 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
       security:
-      - bearerAuth: []
+      - cookieAuth: []
   /reports/{id}/logs:
     get:
       tags:
       - reports
       summary: Timeline laporan
+      security:
+      - {}
+      - cookieAuth: []
+      description: Viewer publik hanya melihat PublicStatusLog tanpa actorId atau note; owner/admin yang berwenang melihat PrivateStatusLog. Akses laporan privat ditegakkan server.
       parameters:
       - *id001
       responses:
@@ -1806,20 +1654,31 @@ paths:
             application/json:
               schema:
                 type: object
-                required:
-                - data
+                required: [data]
                 properties:
                   data:
                     type: array
                     items:
-                      $ref: '#/components/schemas/StatusLog'
+                      oneOf:
+                      - $ref: '#/components/schemas/PublicStatusLog'
+                      - $ref: '#/components/schemas/PrivateStatusLog'
+                      discriminator:
+                        propertyName: view
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /reports/{id}/review:
     post:
       tags:
       - reports
       summary: DIAJUKAN → DITINJAU (ADMIN)
+      description: Hanya dari DIAJUKAN; status lain termasuk permintaan ganda menghasilkan 409 INVALID_STATUS_TRANSITION tanpa log baru.
       parameters:
       - *id001
+      - $ref: '#/components/parameters/CsrfToken'
       requestBody:
         required: false
         content:
@@ -1842,7 +1701,7 @@ paths:
                 - data
                 properties:
                   data:
-                    $ref: '#/components/schemas/ReportDetail'
+                    $ref: '#/components/schemas/AdminReportDetail'
         '400':
           description: Bad Request
           content:
@@ -1850,29 +1709,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
         '401':
-          description: Unauthenticated
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Unauthenticated'
         '403':
-          description: Forbidden
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Forbidden'
         '404':
-          description: Not Found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/NotFound'
         '409':
-          description: Business conflict
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Conflict'
         '422':
           description: Validation error
           content:
@@ -1880,15 +1723,16 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
       security:
-      - bearerAuth: []
+      - cookieAuth: []
   /reports/{id}/decision:
     post:
       tags:
       - reports
       summary: DITINJAU → TERVERIFIKASI atau DITOLAK (ADMIN)
-      description: Jika TOLAK dan DUPLIKAT, wajib duplicateOfReportId kanonis yang valid. Jangan membuat status DIGABUNGKAN.
+      description: Hanya dari DITINJAU (lainnya 409 INVALID_STATUS_TRANSITION). TERIMA dapat menyetujui publikasi koordinat melalui publishLocation true (default false); simpan publishLocation=true dan publicLocationApprovedAt bila disetujui, serta catat perubahan publikasi dalam AuditLog. publicDescription hanya boleh diisi admin setelah meninjau dan menyunting deskripsi agar aman untuk publik; bila tidak diisi, teks publik tetap tersembunyi. TOLAK + DUPLIKAT wajib duplicateOfReportId yang menunjuk langsung laporan kanonis lain untuk kejadian sama, berstatus TERVERIFIKASI/DITUGASKAN/DITINDAKLANJUTI/SELESAI, bukan DITOLAK, diri sendiri, atau rantai duplikat; jika invalid 409 INVALID_CANONICAL_REPORT. Kandidat tidak pernah ditolak otomatis. Keputusan ganda tidak membuat log baru.
       parameters:
       - *id001
+      - $ref: '#/components/parameters/CsrfToken'
       requestBody:
         required: true
         content:
@@ -1903,6 +1747,15 @@ paths:
                   enum:
                   - TERIMA
                   - TOLAK
+                publishLocation:
+                  type: boolean
+                  default: false
+                  description: Valid only for TERIMA; admin explicitly approves publication of exact incident coordinates. Never publish evidence or reporter identity.
+                publicDescription:
+                  type: string
+                  minLength: 1
+                  maxLength: 4000
+                  description: Optional manually reviewed and redacted public text; not copied from raw description automatically. Valid only for TERIMA.
                 rejectionReason:
                   $ref: '#/components/schemas/RejectionReason'
                 rejectionNote:
@@ -1911,6 +1764,33 @@ paths:
                   maxLength: 1000
                 duplicateOfReportId:
                   $ref: '#/components/schemas/Id'
+              if:
+                properties:
+                  decision:
+                    const: TOLAK
+                required: [decision]
+              then:
+                required: [rejectionReason]
+                not:
+                  anyOf:
+                  - required: [publishLocation]
+                  - required: [publicDescription]
+                if:
+                  properties:
+                    rejectionReason:
+                      const: DUPLIKAT
+                  required: [rejectionReason]
+                then:
+                  required: [duplicateOfReportId]
+                else:
+                  not:
+                    required: [duplicateOfReportId]
+              else:
+                not:
+                  anyOf:
+                  - required: [rejectionReason]
+                  - required: [rejectionNote]
+                  - required: [duplicateOfReportId]
       responses:
         '200':
           description: Success
@@ -1922,7 +1802,7 @@ paths:
                 - data
                 properties:
                   data:
-                    $ref: '#/components/schemas/ReportDetail'
+                    $ref: '#/components/schemas/AdminReportDetail'
         '400':
           description: Bad Request
           content:
@@ -1930,29 +1810,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
         '401':
-          description: Unauthenticated
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Unauthenticated'
         '403':
-          description: Forbidden
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Forbidden'
         '404':
-          description: Not Found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/NotFound'
         '409':
-          description: Business conflict
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Conflict'
         '422':
           description: Validation error
           content:
@@ -1960,22 +1824,81 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
       security:
-      - bearerAuth: []
+      - cookieAuth: []
+  /reports/{id}/publication:
+    patch:
+      tags: [reports]
+      summary: Ubah persetujuan publikasi titik atau teks publik tanpa transisi status (ADMIN)
+      description: Hanya untuk status TERVERIFIKASI, DITUGASKAN, DITINDAKLANJUTI, atau SELESAI. publishLocation false menarik persetujuan dan langsung menghilangkan location dari semua respons publik tanpa mengubah koordinat asli atau status. publishLocation true menyetujui ulang titik presisi. publicDescription berupa teks hasil moderasi admin; null menarik teks publik. Setiap perubahan dicatat dalam AuditLog bersama actor, waktu, nilai lama/baru, dan alasan; perubahan flag dan audit atomik. Permintaan tanpa perubahan menghasilkan 409 PUBLICATION_UNCHANGED tanpa audit ganda.
+      security:
+      - cookieAuth: []
+      parameters:
+      - *id001
+      - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              minProperties: 2
+              required: [reason]
+              properties:
+                publishLocation:
+                  type: boolean
+                publicDescription:
+                  type: [string, 'null']
+                  minLength: 1
+                  maxLength: 4000
+                  description: Admin-reviewed text or null to unpublish; never expose raw description automatically.
+                reason:
+                  type: string
+                  minLength: 1
+                  maxLength: 1000
+              anyOf:
+              - required: [publishLocation]
+              - required: [publicDescription]
+      responses:
+        '200':
+          description: Publication updated; no status transition
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/AdminReportDetail'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /reports/{id}/assign:
     post:
       tags:
       - reports
       summary: TERVERIFIKASI → DITUGASKAN atomik (ADMIN)
-      description: 'DB transaction: conditional status update, team capacity check, insert junction + status log. Roll back all on failure.'
+      description: 'Hanya dari TERVERIFIKASI; lainnya 409 INVALID_STATUS_TRANSITION. Transaksi atomik: conditional status update, pemeriksaan kapasitas maxActiveAssignments per tim (409 TEAM_CAPACITY_EXCEEDED), insert assignment unik dan status log. Permintaan paralel/duplikat menghasilkan 409 ASSIGNMENT_CONFLICT tanpa efek ganda; rollback semua pada kegagalan.'
       parameters:
       - *id001
-      - name: Idempotency-Key
-        in: header
-        required: false
-        schema:
-          type: string
-          maxLength: 120
-        description: Optional request retry key. Even without it, concurrent assignment must be safe.
+      - $ref: '#/components/parameters/CsrfToken'
       requestBody:
         required: true
         content:
@@ -2007,7 +1930,7 @@ paths:
                 - data
                 properties:
                   data:
-                    $ref: '#/components/schemas/ReportDetail'
+                    $ref: '#/components/schemas/AdminReportDetail'
         '400':
           description: Bad Request
           content:
@@ -2015,29 +1938,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
         '401':
-          description: Unauthenticated
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Unauthenticated'
         '403':
-          description: Forbidden
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Forbidden'
         '404':
-          description: Not Found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/NotFound'
         '409':
-          description: Business conflict
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Conflict'
         '422':
           description: Validation error
           content:
@@ -2045,14 +1952,16 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
       security:
-      - bearerAuth: []
+      - cookieAuth: []
   /reports/{id}/start:
     post:
       tags:
       - reports
       summary: DITUGASKAN → DITINDAKLANJUTI (ADMIN)
+      description: Hanya dari DITUGASKAN; status lain termasuk permintaan ganda menghasilkan 409 INVALID_STATUS_TRANSITION tanpa log baru.
       parameters:
       - *id001
+      - $ref: '#/components/parameters/CsrfToken'
       requestBody:
         required: false
         content:
@@ -2075,7 +1984,7 @@ paths:
                 - data
                 properties:
                   data:
-                    $ref: '#/components/schemas/ReportDetail'
+                    $ref: '#/components/schemas/AdminReportDetail'
         '400':
           description: Bad Request
           content:
@@ -2083,29 +1992,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
         '401':
-          description: Unauthenticated
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Unauthenticated'
         '403':
-          description: Forbidden
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Forbidden'
         '404':
-          description: Not Found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/NotFound'
         '409':
-          description: Business conflict
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Conflict'
         '422':
           description: Validation error
           content:
@@ -2113,15 +2006,16 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
       security:
-      - bearerAuth: []
+      - cookieAuth: []
   /reports/{id}/resolve:
     post:
       tags:
       - reports
       summary: DITINDAKLANJUTI → SELESAI + bukti (ADMIN)
-      description: Transaksi database action + status + log dan selesaikan assignment aktif. File bukti di private Neon Object Storage (maks 2 MiB JPEG/PNG/WebP); hapus object baru jika DB rollback.
+      description: Hanya dari DITINDAKLANJUTI (lainnya 409 INVALID_STATUS_TRANSITION). Transaksi database action + status + log dan selesaikan assignment aktif sekali; permintaan paralel tidak membuat action ganda. evidenceFile wajib JPEG/PNG/WebP berdasarkan signature, maksimum 10485760 byte file input sebelum pemrosesan (413 bila lebih). P6 menggunakan Sharp untuk menghapus EXIF sensitif sebelum penyimpanan dengan batas resource. File bukti privat; hapus object baru jika DB rollback.
       parameters:
       - *id001
+      - $ref: '#/components/parameters/CsrfToken'
       requestBody:
         required: true
         content:
@@ -2139,6 +2033,10 @@ paths:
                 evidenceFile:
                   type: string
                   format: binary
+                  description: JPEG, PNG, atau WebP, file input maksimum 10485760 byte sebelum pemrosesan.
+            encoding:
+              evidenceFile:
+                contentType: image/jpeg, image/png, image/webp
       responses:
         '200':
           description: Success
@@ -2150,7 +2048,7 @@ paths:
                 - data
                 properties:
                   data:
-                    $ref: '#/components/schemas/ReportDetail'
+                    $ref: '#/components/schemas/AdminReportDetail'
         '400':
           description: Bad Request
           content:
@@ -2158,37 +2056,23 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
         '401':
-          description: Unauthenticated
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Unauthenticated'
         '403':
-          description: Forbidden
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Forbidden'
         '404':
-          description: Not Found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/NotFound'
         '409':
-          description: Business conflict
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Conflict'
         '422':
           description: Validation error
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
       security:
-      - bearerAuth: []
+      - cookieAuth: []
   /dashboard/stats:
     get:
       tags:
@@ -2237,29 +2121,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
         '401':
-          description: Unauthenticated
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Unauthenticated'
         '403':
-          description: Forbidden
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Forbidden'
         '404':
-          description: Not Found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/NotFound'
         '409':
-          description: Business conflict
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Conflict'
         '422':
           description: Validation error
           content:
@@ -2267,7 +2135,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
       security:
-      - bearerAuth: []
+      - cookieAuth: []
   /dashboard/repeat-locations:
     get:
       tags:
@@ -2308,29 +2176,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
         '401':
-          description: Unauthenticated
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Unauthenticated'
         '403':
-          description: Forbidden
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Forbidden'
         '404':
-          description: Not Found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/NotFound'
         '409':
-          description: Business conflict
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+          $ref: '#/components/responses/Conflict'
         '422':
           description: Validation error
           content:
@@ -2338,13 +2190,54 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
       security:
-      - bearerAuth: []
+      - cookieAuth: []
 components:
   securitySchemes:
-    bearerAuth:
-      type: http
-      scheme: bearer
-      bearerFormat: JWT
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: jp_session
+      description: HttpOnly session cookie; 15 minute lifetime. Cookies sent automatically same-origin.
+  parameters:
+    CsrfToken:
+      name: X-CSRF-Token
+      in: header
+      required: true
+      description: Token from GET /auth/csrf; use pre-auth token for register/login and session-bound token after login. Missing/invalid token or cross-origin Origin/Referer returns 403 CSRF_INVALID.
+      schema:
+        type: string
+        minLength: 1
+  responses:
+    Unauthenticated:
+      description: Missing or expired session (401)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    Forbidden:
+      description: Permission denied or 403 CSRF_INVALID on mutation
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    NotFound:
+      description: Missing or inaccessible resource (404)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    Conflict:
+      description: 409 SESSION_ACTIVE, INVALID_CANONICAL_REPORT, INVALID_STATUS_TRANSITION, TEAM_CAPACITY_EXCEEDED, ASSIGNMENT_CONFLICT, or PUBLICATION_UNCHANGED as applicable
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    PayloadTooLarge:
+      description: File input exceeds 10485760 bytes per photo or total report photo bytes exceed 31457280 (413); multipart overhead is excluded from photo byte limits.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
   schemas:
     User:
       type: object
@@ -2545,17 +2438,15 @@ components:
         activeAssignmentCount:
           type: integer
           minimum: 0
-    ReportSummary:
+    ReportSummaryFields:
       type: object
-      required:
-      - id
-      - publicCode
-      - title
-      - categoryId
-      - status
-      - occurredAt
-      - createdAt
+      description: Shared listing fields. Public responses omit identity, raw evidence and private location.
+      required: [id, publicCode, title, categoryId, status, occurredAt, createdAt, publicationLabel]
       properties:
+        publicationLabel:
+          type: string
+          const: DUGAAN_PELANGGARAN
+          description: Public label; status is handling progress, not a finding of guilt.
         id:
           $ref: '#/components/schemas/Id'
         publicCode:
@@ -2564,10 +2455,6 @@ components:
           type: string
         categoryId:
           $ref: '#/components/schemas/Id'
-        parkingLocationId:
-          oneOf:
-          - $ref: '#/components/schemas/Id'
-          - type: 'null'
         status:
           $ref: '#/components/schemas/ReportStatus'
         occurredAt:
@@ -2584,41 +2471,141 @@ components:
           oneOf:
           - $ref: '#/components/schemas/Id'
           - type: 'null'
-    ReportDetail:
-      allOf:
-      - $ref: '#/components/schemas/ReportSummary'
-      - type: object
-        required:
-        - description
+        location:
+          $ref: '#/components/schemas/PublishedReportLocation'
+      if:
         properties:
-          description:
+          status:
+            enum: [DIAJUKAN, DITINJAU, DITOLAK]
+        required: [status]
+      then:
+        not:
+          required: [location]
+    PublishedReportLocation:
+      type: object
+      additionalProperties: false
+      description: Exact incident coordinates, omitted for DIAJUKAN, DITINJAU, DITOLAK. Only emit for TERVERIFIKASI, DITUGASKAN, DITINDAKLANJUTI, SELESAI when admin has explicitly approved location publication (persisted publicLocationApprovedAt); verification alone does not publish.
+      required: [latitude, longitude]
+      properties:
+        latitude:
+          type: number
+          minimum: -90
+          maximum: 90
+        longitude:
+          type: number
+          minimum: -180
+          maximum: 180
+    PublicReportSummary:
+      allOf:
+      - $ref: '#/components/schemas/ReportSummaryFields'
+      - type: object
+        required: [view]
+        properties:
+          view:
             type: string
-          reporterId:
-            $ref: '#/components/schemas/Id'
-          attendantId:
-            oneOf:
-            - $ref: '#/components/schemas/Id'
-            - type: 'null'
-          latitude:
-            type: number
-          longitude:
-            type: number
-          rejectionNote:
-            type:
-            - string
-            - 'null'
-          recurrenceOfReportId:
-            oneOf:
-            - $ref: '#/components/schemas/Id'
-            - type: 'null'
-          evidence:
-            type: array
-            items:
-              $ref: '#/components/schemas/ReportEvidence'
-          statusLogs:
-            type: array
-            items:
-              $ref: '#/components/schemas/StatusLog'
+            const: PUBLIC
+      unevaluatedProperties: false
+    OwnerReportSummary:
+      allOf:
+      - $ref: '#/components/schemas/ReportSummaryFields'
+      - type: object
+        required: [view]
+        properties:
+          view:
+            type: string
+            const: OWNER
+      unevaluatedProperties: false
+      description: Only mine=true; coordinates are available in owner detail.
+    PublicReportDetail:
+      allOf:
+      - $ref: '#/components/schemas/ReportSummaryFields'
+      - type: object
+        required: [view]
+        properties:
+          view:
+            type: string
+            const: PUBLIC
+          publicDescription:
+            type: string
+            description: Optional admin-reviewed text; omitted until approved. Never serialize the raw report description here.
+      unevaluatedProperties: false
+      description: No raw description, reporterId, private evidence, storage keys, raw EXIF, actorId, or internal notes. Public text is absent until explicitly moderated.
+    OwnerReportDetail:
+      allOf:
+      - $ref: '#/components/schemas/ReportSummaryFields'
+      - $ref: '#/components/schemas/PrivateReportFields'
+      - type: object
+        required: [view]
+        properties:
+          view:
+            type: string
+            const: OWNER
+      unevaluatedProperties: false
+      description: Only authenticated report owner may receive this view.
+    AdminReportDetail:
+      allOf:
+      - $ref: '#/components/schemas/ReportSummaryFields'
+      - $ref: '#/components/schemas/PrivateReportFields'
+      - type: object
+        required: [view, publishLocation]
+        properties:
+          view:
+            type: string
+            const: ADMIN
+          publishLocation:
+            type: boolean
+          publicLocationApprovedAt:
+            type: [string, 'null']
+            format: date-time
+          publicDescription:
+            type: [string, 'null']
+      unevaluatedProperties: false
+      description: Only ADMIN may receive this view.
+    PrivateReportFields:
+      type: object
+      required: [description, reporterId, latitude, longitude, locationSource, locationConfirmed]
+      properties:
+        description:
+          type: string
+        reporterId:
+          $ref: '#/components/schemas/Id'
+        parkingLocationId:
+          oneOf:
+          - $ref: '#/components/schemas/Id'
+          - type: 'null'
+        attendantId:
+          oneOf:
+          - $ref: '#/components/schemas/Id'
+          - type: 'null'
+        latitude:
+          type: number
+          minimum: -90
+          maximum: 90
+        longitude:
+          type: number
+          minimum: -180
+          maximum: 180
+        locationSource:
+          $ref: '#/components/schemas/ReportLocationSource'
+        locationConfirmed:
+          type: boolean
+          const: true
+        locationNote:
+          type: [string, 'null']
+        rejectionNote:
+          type: [string, 'null']
+        recurrenceOfReportId:
+          oneOf:
+          - $ref: '#/components/schemas/Id'
+          - type: 'null'
+        evidence:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReportEvidence'
+        statusLogs:
+          type: array
+          items:
+            $ref: '#/components/schemas/PrivateStatusLog'
     ReportEvidence:
       type: object
       required:
@@ -2640,14 +2627,34 @@ components:
         createdAt:
           type: string
           format: date-time
-    StatusLog:
+    PublicStatusLog:
       type: object
-      required:
-      - id
-      - toStatus
-      - actorId
-      - createdAt
+      additionalProperties: false
+      description: Sanitized public timeline; never contains actorId or internal note.
+      required: [view, id, toStatus, createdAt]
       properties:
+        view:
+          type: string
+          const: PUBLIC
+        id:
+          $ref: '#/components/schemas/Id'
+        fromStatus:
+          oneOf:
+          - $ref: '#/components/schemas/ReportStatus'
+          - type: 'null'
+        toStatus:
+          $ref: '#/components/schemas/ReportStatus'
+        createdAt:
+          type: string
+          format: date-time
+    PrivateStatusLog:
+      type: object
+      additionalProperties: false
+      required: [view, id, toStatus, actorId, createdAt]
+      properties:
+        view:
+          type: string
+          const: PRIVATE
         id:
           $ref: '#/components/schemas/Id'
         actorId:
@@ -2659,9 +2666,7 @@ components:
         toStatus:
           $ref: '#/components/schemas/ReportStatus'
         note:
-          type:
-          - string
-          - 'null'
+          type: [string, 'null']
         createdAt:
           type: string
           format: date-time
@@ -2777,6 +2782,9 @@ components:
       enum:
       - MASYARAKAT
       - ADMIN
+    ReportLocationSource:
+      type: string
+      enum: [CAMERA_GPS, PHOTO_EXIF, DEVICE_GPS, MANUAL]
     ReportStatus:
       type: string
       enum:

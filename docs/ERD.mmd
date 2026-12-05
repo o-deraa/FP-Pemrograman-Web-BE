@@ -22,10 +22,11 @@ erDiagram
     PARKING_ATTENDANT { string id PK string code UK string name }
     ATTENDANT_CARD { string id PK string attendantId FK string cardNumber UK date validFrom date validUntil string status }
     ATTENDANT_ASSIGNMENT { string id PK string attendantId FK string locationId FK datetime startAt datetime endAt }
-    REPORT { string id PK string publicCode UK string userId FK string status string duplicateOfReportId FK string recurrenceOfReportId FK datetime occurredAt }
-    REPORT_EVIDENCE { string id PK string reportId FK string storageKey string kind }
+    %% P3 target fields below are not in prisma/schema.prisma yet; review migration and OpenAPI together.
+    REPORT { string id PK string publicCode UK string reporterId FK string status string duplicateOfReportId FK string recurrenceOfReportId FK datetime occurredAt float latitude float longitude string locationSource string locationNote boolean locationConfirmed boolean publishLocation datetime publicLocationApprovedAt string publicDescription }
+    REPORT_EVIDENCE { string id PK string reportId FK string storageKey string kind string mimeType string sourceMetadata }
     REPORT_STATUS_LOG { string id PK string reportId FK string actorId FK string fromStatus string toStatus }
     TEAM { string id PK string name int maxActiveAssignments }
     REPORT_TEAM_ASSIGNMENT { string id PK string reportId FK string teamId FK datetime assignedAt datetime completedAt }
     ENFORCEMENT_ACTION { string id PK string reportId FK string summary string evidenceStorageKey }
-    AUDIT_LOG { string id PK string actorId FK string entityType string entityId string action }
+    AUDIT_LOG { string id PK string actorId FK string entityType string entityId string action json detailJson datetime createdAt }
