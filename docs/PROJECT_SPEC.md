@@ -43,7 +43,7 @@ Integrasi API resmi Dishub; pelacakan GPS real-time jukir; pembayaran parkir; id
 | FR-02 | Must | Cari jukir dengan ID/kode, nama, dan filter lokasi | Query gabungan, pagination, hasil kosong. |
 | FR-03 | Must | Verifikasi status administratif | Status KTA, validitas waktu, penempatan, lokasi; bukan klaim keberadaan real-time. |
 | FR-04 | Must | CRUD jukir, KTA, titik dan penempatan oleh admin | Riwayat penempatan tidak tertimpa; perubahan tercatat. |
-| FR-05 | Must | Buat laporan foto+koordinat+kejadian+deskripsi+kategori | Validasi payload/file, pesan gagal/memuat. |
+| FR-05 | Must | Buat laporan foto+koordinat terkonfirmasi+kejadian+deskripsi+kategori | Pelapor memeriksa/mengoreksi lokasi sebelum submit; validasi payload/file, pesan gagal/memuat. |
 | FR-06 | Must | Cari/filter/urutkan/pagination daftar laporan | Filter status, kategori, lokasi, tanggal. |
 | FR-07 | Must | State machine laporan dan log | Tindakan ilegal menghasilkan 409, tanpa perubahan DB. |
 | FR-08 | Must | Penolakan duplikat dengan tautan ke laporan pertama | `duplicateOfReportId` kanonis, anti self-ref/cycle. |
@@ -95,6 +95,13 @@ Integrasi API resmi Dishub; pelacakan GPS real-time jukir; pembayaran parkir; id
 
 `DITOLAK` dan `SELESAI` terminal untuk MVP. Perubahan detail milik pelapor hanya diperbolehkan pada `DIAJUKAN`; pengarsipan soft-delete juga hanya pada `DIAJUKAN` dan mengecualikan laporan dari rekap aktif. Perubahan setelah peninjauan ditunda.
 
+### Lokasi dan publikasi laporan (keputusan P2)
+- Titik presisi publik memerlukan `publishLocation=true` yang tersimpan dan status yang memenuhi syarat; default false. Admin dapat menyetujui saat keputusan `TERIMA`, lalu menarik/menyetujui ulang via `PATCH /reports/{id}/publication` tanpa mengubah status. P3 menambah flag dan `publicLocationApprovedAt` (nullable, null bila dicabut); koordinat asli tidak dibulatkan/diubah untuk publikasi. Semua perubahan flag disimpan atomik bersama `AuditLog` actor/waktu/nilai lama-baru/alasan.
+- Deskripsi asli hanya untuk pemilik/admin; `publicDescription` nullable berisi teks yang telah disunting dan ditinjau admin. Detail publik tidak mengirim `description` asli, dan menghilangkan `publicDescription` sampai tersedia. Perubahan deskripsi asli membatalkan teks publik lama; keputusan moderasi dicatat di audit.
+- Lokasi kejadian wajib dikonfirmasi pelapor sebelum submit. Sumber lokasi: `CAMERA_GPS`, `PHOTO_EXIF`, `DEVICE_GPS`, `MANUAL`. Jika pengguna mengoreksi lokasi secara manual, koordinat final dan `locationSource=MANUAL` menang atas GPS/EXIF; simpan catatan lokasi/konfirmasi sesuai kontrak P3. EXIF tidak otomatis menjadi lokasi laporan.
+- Koordinat presisi dapat dibaca pemilik laporan dan admin dengan otorisasi per objek. Publik hanya boleh mendapat koordinat presisi pada status `TERVERIFIKASI`, `DITUGASKAN`, `DITINDAKLANJUTI`, `SELESAI` **setelah** kebijakan publikasi/moderasi dipenuhi. `DIAJUKAN` dan `DITINJAU` tidak menampilkan koordinat presisi; `DITOLAK` bukan pin publik terverifikasi. Respons list, detail, dan peta wajib konsisten. Jangan sekadar menyembunyikan pin di UI jika API masih mengirim koordinat.
+- Bukti foto asli tetap privat, termasuk setelah verifikasi/selesai. Hanya pemilik dan admin yang berizin boleh memperoleh signed read sementara; setiap publikasi turunan bukti memerlukan redaksi dan keputusan moderasi terpisah.
+
 ## 8. Definisi duplikat vs. berulang
 - Duplikat = **kejadian sama**: lokasi dekat, kategori sama, waktu kejadian berdekatan, uraian/bukti mendukung, disimpulkan **admin**. Sistem boleh menawarkan kandidat, tidak menolak otomatis.
 - Berulang = **kejadian baru** di titik yang pernah ditangani; berbeda waktu atau setelah kasus terdahulu selesai. Tetap laporan mandiri.
@@ -110,7 +117,7 @@ Lihat `ERD.mmd` dan draft `prisma/schema.prisma` di repo backend. Entitas inti:
 4. `ParkingAttendant`: profil jukir (data publik diminimalkan).
 5. `AttendantCard`: nomor KTA, masa berlaku, status administrasi.
 6. `AttendantAssignment`: junction jukir↔lokasi beserta `startAt/endAt`; many-to-many eksplisit.
-7. `Report`: laporan dan FK `duplicateOfReportId` ke dirinya sendiri.
+7. `Report`: laporan dan FK `duplicateOfReportId` ke dirinya sendiri; P3 menambah `locationSource` dan `locationNote`/penanda konfirmasi lokasi final.
 8. `ReportEvidence`: induk-detail `Report`→foto bukti.
 9. `Team`: kapasitas `maxActiveAssignments` tersimpan.
 10. `ReportTeamAssignment`: junction laporan↔tim, waktu penugasan/selesai.
@@ -125,7 +132,7 @@ Kunci: FK, indeks lokasi/status/waktu, unique ID/kode jukir, nomor KTA, kode lap
 
 **BR-02 Batas berdasarkan data tersimpan:** `Team.maxActiveAssignments` dibandingkan jumlah assignment aktif dalam database saat penugasan. Pada race condition gunakan transaction isolation dan concurrency control yang cocok; tindakan ulang tidak boleh melewati kapasitas.
 
-**BR-03 Cegah tindakan ganda/bertentangan:** assign hanya dari `TERVERIFIKASI`, gunakan conditional update/locking; unique `(reportId,teamId)`; `Idempotency-Key` untuk mutasi kritis jika diterapkan, dengan rekaman hasil pada backend. Permintaan status terminal ulang harus 409 atau respons idempoten konsisten (dipilih di kontrak).
+**BR-03 Cegah tindakan ganda/bertentangan:** assign hanya dari `TERVERIFIKASI`, gunakan conditional update/locking; unique `(reportId,teamId)`; `Idempotency-Key` belum dikontrak pada P2. Permintaan ulang setelah transisi menghasilkan 409 tanpa log atau tindakan ganda.
 
 **TX-01 Assign:** validasi status & kapasitas → status `DITUGASKAN` + `ReportTeamAssignment` + `ReportStatusLog` → commit semua atau rollback semua.
 
@@ -136,12 +143,14 @@ Kunci: FK, indeks lokasi/status/waktu, unique ID/kode jukir, nomor KTA, kode lap
 **TX-04 KTA revoke (opsional setelah core selesai):** update kartu + akhiri penempatan aktif + audit master pada satu transaksi.
 
 ## 11. API dan kontrak global
-- **Sumber kebenaran:** `jaga-parkir-backend/docs/openapi.yaml` (OpenAPI 3.1.1).
+- **Sumber kontrak kanonis:** `docs/openapi.yaml` (OpenAPI 3.1.1); cookie/CSRF dan lokasi sudah diselaraskan pada P2 sebagai kontrak rencana, belum diimplementasikan pada runtime.
 - Prefix: `/api/v1`.
-- Auth: `Authorization: Bearer <token>` untuk endpoint terproteksi.
+- Keputusan P2 auth: JWT hanya dalam cookie HttpOnly `jp_session`, `Path=/api/v1`, `SameSite=Lax`, `Secure` pada HTTPS production, TTL 15 menit (`JWT_EXPIRES_IN=15m`). Browser tidak menyimpan token di localStorage atau mengirim Bearer header. Gunakan same-origin `/api/v1`; logout menghapus cookie.
+- `GET /api/v1/auth/csrf` menyediakan token JSON. Setiap mutasi (termasuk register, login, logout, dan multipart) wajib header `X-CSRF-Token`; token pra-autentikasi digunakan untuk register/login, token terikat sesi untuk mutasi setelah login. Refresh token CSRF sesudah login/pergantian sesi; tangani penolakan CSRF tanpa mengulang mutasi secara otomatis.
+- OpenAPI P2 mendeskripsikan alur cookie/CSRF; perubahan schema dan implementasi adalah pekerjaan berikutnya, bukan perilaku endpoint yang sudah berjalan.
 - Respons sukses: `{ "data": ... }`, daftar `{ "data": [...], "meta": {"pagination": {...}}}`.
 - Respons error: `{ "error": { "code": "...", "message": "...", "details": [...] } }`.
-- Daftar laporan: `search`, `status`, `categoryId`, `locationId`, `page`, `limit`, `sortBy`, `order`. Whitelist sorting di backend.
+- Daftar laporan: `search`, `status`, `categoryId`, `locationId`, `occurredFrom`, `occurredTo`, `page`, `limit`, `sortBy`, `order`. Batas tanggal kejadian inklusif; whitelist sorting di backend.
 - Pencarian jukir: `q` untuk nama/ID, `locationId` untuk lokasi, `at` untuk waktu verifikasi bila relevan.
 - Kategori, tim, lokasi dropdown dibaca dari API.
 - FE: env `VITE_API_BASE_URL`; backend env `DATABASE_URL`, `JWT_SECRET`, `CORS_ORIGIN`, `PORT`, dan kredensial storage S3 di backend saja (`STORAGE_S3_*`).
@@ -158,7 +167,7 @@ Kunci: FK, indeks lokasi/status/waktu, unique ID/kode jukir, nomor KTA, kode lap
 ## 13. Security, privacy, etika
 - Public UI **tidak** menampilkan NIK, alamat rumah, nomor pribadi, riwayat tuduhan personal, atau foto bukti yang menampakkan orang/plat tanpa moderasi.
 - Data autentikasi di-hash dengan algoritma yang sesuai. Authorization pada backend setiap endpoint dan objek (pemilik laporan hanya akses detail sensitif miliknya).
-- Batasi upload (JPEG/PNG/WebP, maksimum 2 MiB/file, maksimum 3 file per laporan), validasi MIME dan ekstensi, gunakan nama file acak, cegah executable upload; hindari geolokasi presisi pada tampilan publik jika berisiko.
+- Batasi upload JPEG/PNG/WebP, 10 MiB (10.485.760 byte) per file input sebelum pemrosesan, total tiga foto paling banyak 30 MiB (31.457.280 byte) tanpa overhead multipart; `POST /reports` menerima `evidenceFiles` sebanyak 1-3, `POST /reports/{id}/resolve` menerima satu `evidenceFile`. Periksa MIME dan signature konten, gunakan key acak, cegah executable upload; pada P6 wajib gunakan Sharp untuk menghapus EXIF sensitif sebelum penyimpanan dengan batas resource pemrosesan gambar. Terapkan aturan koordinat/publikasi di atas pada API dan UI.
 - Lindungi endpoint login dan pencarian dari abuse (rate limit), sanitasi error, tidak log token/PII, secret hanya di env.
 - Data verifikasi MVP adalah fiktif/simulasi; **tidak** boleh menyatakan petugas tidak ditemukan = ilegal.
 - Proses hukum, regulasi daerah, sumber KTA resmi, dan dasar pemrosesan data pribadi harus dikaji sebelum penggunaan nyata.
@@ -200,7 +209,7 @@ Kunci: FK, indeks lokasi/status/waktu, unique ID/kode jukir, nomor KTA, kode lap
 1. **Data resmi jukir/KTA/lokasi:** tidak boleh diklaim real-time tanpa akses resmi; seed fiktif.
 2. **Wilayah:** kota Surabaya sebagai konteks, MVP hanya titik simulasi di beberapa kawasan agar manageable.
 3. **Bukti foto (ACCEPTED):** Neon Object Storage private bucket + object key/metadata di Neon PostgreSQL; Express mengunggah, FE mengirim `FormData`, signed read hanya untuk pengguna berizin, rollback membutuhkan compensating cleanup. Detail: `docs/STORAGE_NEON.md`.
-4. **Autentikasi:** Bearer token MVP; implementasi token lifecycle dan penyimpanan aman harus disepakati.
+4. **Autentikasi (ACCEPTED P2):** JWT cookie HttpOnly + CSRF untuk seluruh mutasi sudah dideskripsikan OpenAPI; runtime auth belum ada dan harus diimplementasikan pada fase berikutnya.
 5. **Kebijakan duplicate:** review manusia; kandidat berbasis jarak/waktu hanya hint, bukan keputusan otomatis.
 6. **Kapasitas tim:** nilai configurable per tim di database; seeded contoh 5, bukan kebijakan Dishub.
 7. **Status 'resmi':** hanya data yang memang menjadi bagian simulasi; UI publikasikan disclaimer.
