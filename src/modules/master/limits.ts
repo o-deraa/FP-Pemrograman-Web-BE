@@ -21,4 +21,6 @@ export const FIELD_LIMITS = {
   attendantName: { min: 2, max: 120 },
   attendantCode: { min: 1, max: 64 },
   teamName: { min: 1, max: 120 },
+  /** Unique globally. 64 is compatible with all audited existing card numbers. */
+  cardNumber: { min: 1, max: 64 },
 } as const satisfies Record<string, StringRule>;

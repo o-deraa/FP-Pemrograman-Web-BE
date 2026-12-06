@@ -168,3 +168,54 @@ test("a create audit records a null before snapshot", () => {
   assert.equal(data.detailJson.before, null);
   assert.deepEqual(data.detailJson.after, { id: "t", name: "Tim" });
 });
+
+/**
+ * KTA and placement mutations go through the same `auditedWork` helper inside a single
+ * `$transaction`, so the abort behaviour is identical to the cases above. These two
+ * cases pin the new entity types and keep the guarantee visible for the endpoints that
+ * depend on it.
+ *
+ * What this proves: our own ordering and abort logic. Real PostgreSQL rollback for KTA
+ * and placements is covered separately by the opt-in `master-postgres.test.ts` suite.
+ */
+for (const entityType of ["AttendantCard", "AttendantAssignment"] as const) {
+  test(`${entityType}: a failing audit write rolls the mutation back`, async () => {
+    const db = new FakeTransactionalStore();
+    db.auditShouldFail = true;
+
+    await assert.rejects(
+      () =>
+        db.$transaction(async tx =>
+          auditedWork(
+            async () => {
+              const row = { id: randomUUID(), status: "AKTIF" };
+              tx.write(row.id, row);
+              return row;
+            },
+            row => {
+              const data = auditData({
+                actorId: randomUUID(),
+                entityType,
+                entityId: row.id,
+                action: "CREATE",
+                before: null,
+                after: row,
+              });
+              tx.audit({
+                entityType: data.entityType,
+                entityId: data.entityId,
+                action: data.action,
+                before: null,
+                after: row,
+              });
+              return Promise.resolve();
+            },
+          ),
+        ),
+      /audit insert failed/,
+    );
+
+    assert.equal(db.rows().size, 0, "the entity write must not survive a failed audit");
+    assert.equal(db.audits.length, 0, "no audit row is committed");
+  });
+}

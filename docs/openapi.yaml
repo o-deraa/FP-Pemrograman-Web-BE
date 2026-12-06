@@ -977,6 +977,49 @@ paths:
         '503':
           $ref: '#/components/responses/DatabaseUnavailable'
   /attendants/{id}/cards:
+    get:
+      tags:
+      - attendants
+      summary: Riwayat KTA jukir (ADMIN)
+      description: |
+        Mengembalikan seluruh riwayat KTA satu jukir, termasuk yang sudah dibekukan atau dicabut.
+        Hanya ADMIN: MASYARAKAT menerima 403 FORBIDDEN dan pengunjung tanpa sesi menerima 401 UNAUTHENTICATED.
+        Nomor KTA dikembalikan lengkap karena ini endpoint administratif; endpoint verifikasi publik tetap memakai `cardNumberMasked`.
+        Urutan: `validUntil` terbaru lebih dahulu.
+      parameters:
+      - *id001
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/AttendantCard'
+        '400':
+          description: Parameter `id` tidak valid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/DatabaseUnavailable'
+      security:
+      - cookieAuth: []
     post:
       tags:
       - attendants
@@ -999,6 +1042,8 @@ paths:
                 cardNumber:
                   type: string
                   minLength: 1
+                  maxLength: 64
+                  description: Nomor KTA unik global, maksimal 64 karakter setelah trim.
                 validFrom:
                   type: string
                   format: date
@@ -1039,6 +1084,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/DatabaseUnavailable'
       security:
       - cookieAuth: []
   /attendants/{id}/cards/{cardId}:
@@ -1046,6 +1095,11 @@ paths:
       tags:
       - attendants
       summary: Ubah status KTA (ADMIN), tulis audit
+      description: |
+        Hanya `status` dan `validUntil` yang dapat diubah; `cardNumber` dan `validFrom` bersifat tetap.
+        Transisi status yang diizinkan: AKTIF ke DIBEKUKAN atau DICABUT, serta DIBEKUKAN ke AKTIF atau DICABUT. DICABUT bersifat final. Transisi lain menghasilkan 409 INVALID_STATUS_TRANSITION.
+        Permintaan yang tidak mengubah data apa pun mengembalikan 200 tanpa menulis AuditLog; perubahan sah tetap diaudit.
+        Masa berlaku KTA adalah tanggal kalender inklusif, dan KTA yang kedaluwarsa tidak otomatis berstatus DICABUT.
       parameters:
       - *id001
       - name: cardId
@@ -1099,13 +1153,66 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/DatabaseUnavailable'
       security:
       - cookieAuth: []
   /attendants/{id}/placements:
+    get:
+      tags:
+      - attendants
+      summary: Riwayat penempatan jukir (ADMIN)
+      description: |
+        Mengembalikan seluruh riwayat penempatan satu jukir, termasuk yang sudah berakhir.
+        Hanya ADMIN: MASYARAKAT menerima 403 FORBIDDEN dan pengunjung tanpa sesi menerima 401 UNAUTHENTICATED.
+        Penempatan historis tidak pernah dihapus; pengakhiran hanya mengisi `endAt`.
+        Urutan: `startAt` terbaru lebih dahulu.
+      parameters:
+      - *id001
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/AttendantPlacement'
+        '400':
+          description: Parameter `id` tidak valid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/DatabaseUnavailable'
+      security:
+      - cookieAuth: []
     post:
       tags:
       - attendants
       summary: Tempatkan jukir (ADMIN)
+      description: |
+        Kelayakan diperiksa dalam satu transaksi: jukir harus ada dan `isActive=true`, lokasi harus ada dan berstatus RESMI_AKTIF, dan jukir harus memiliki KTA berstatus AKTIF yang berlaku pada tanggal kalender `startAt` (validFrom sampai validUntil, inklusif di kedua ujung).
+        KTA tidak wajib berlaku sampai akhir periode penempatan, dan penempatan baru selalu dibuat dengan `endAt=null`.
+        Interval bersifat setengah terbuka `[startAt, endAt)`, sehingga penempatan yang bersambung tepat pada `endAt` sebelumnya tidak dianggap tumpang tindih.
+        Pelanggaran kelayakan atau tumpang tindih menghasilkan 409 CONFLICT; jukir atau lokasi yang tidak ada menghasilkan 404 NOT_FOUND.
+        Seluruh pemeriksaan memakai data referensi SIMULASI dan bukan penilaian status hukum seseorang.
       parameters:
       - *id001
       - $ref: '#/components/parameters/CsrfToken'
@@ -1156,6 +1263,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/DatabaseUnavailable'
       security:
       - cookieAuth: []
   /attendants/{id}/placements/{placementId}/end:
@@ -1163,6 +1274,11 @@ paths:
       tags:
       - attendants
       summary: Akhiri penempatan (ADMIN), jangan hapus riwayat
+      description: |
+        Mengisi `endAt` pada penempatan yang masih berjalan dan tidak pernah menghapus riwayat.
+        Idempoten: mengulang permintaan dengan `endAt` yang sama dengan nilai tersimpan menghasilkan 200 dan mengembalikan data yang ada tanpa menulis AuditLog kedua.
+        Bila penempatan sudah berakhir dan `endAt` yang diminta berbeda dari nilai tersimpan, permintaan ditolak 409 CONFLICT karena riwayat tidak dapat diubah.
+        `endAt` harus lebih akhir dari `startAt` (422) dan tidak boleh membuat interval bertabrakan dengan penempatan lain milik jukir yang sama (409).
       parameters:
       - *id001
       - name: placementId
@@ -1215,6 +1331,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/DatabaseUnavailable'
       security:
       - cookieAuth: []
   /teams:
@@ -2557,6 +2677,7 @@ components:
           $ref: '#/components/schemas/Id'
         cardNumber:
           type: string
+          maxLength: 64
         status:
           $ref: '#/components/schemas/CardStatus'
         validFrom:

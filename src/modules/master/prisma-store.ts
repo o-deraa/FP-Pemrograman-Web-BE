@@ -1,10 +1,13 @@
 import { db } from "../../lib/prisma";
 import { auditData, auditedWork } from "./audit";
-import { MasterConflict, MasterNotFound } from "./errors";
+import { MasterConflict, MasterNotFound, MasterValidation } from "./errors";
+import { findOverlap } from "./intervals";
+import { cardActiveAt } from "./verification";
 import type {
   AttendantPublicRecord,
   AttendantQuery,
   AttendantSummaryRecord,
+  CardRecord,
   CategoryRecord,
   LocationQuery,
   LocationRecord,
@@ -32,6 +35,34 @@ const TEAM_SELECT = {
   isActive: true,
   maxActiveAssignments: true,
 } as const;
+
+const CARD_SELECT = {
+  id: true,
+  cardNumber: true,
+  status: true,
+  validFrom: true,
+  validUntil: true,
+} as const;
+
+const PLACEMENT_SELECT = {
+  id: true,
+  attendantId: true,
+  locationId: true,
+  startAt: true,
+  endAt: true,
+} as const;
+
+/**
+ * Allowed KTA status transitions, as agreed for P5C-2:
+ * AKTIF -> DIBEKUKAN | DICABUT, and DIBEKUKAN -> AKTIF | DICABUT.
+ * DICABUT is final, and no other move is permitted. Re-sending the current status is
+ * not a transition and is treated as a no-op for that field.
+ */
+const CARD_TRANSITIONS: Record<string, readonly string[]> = {
+  AKTIF: ["DIBEKUKAN", "DICABUT"],
+  DIBEKUKAN: ["AKTIF", "DICABUT"],
+  DICABUT: [],
+};
 
 /** Decimal columns are returned as Decimal; the contract exposes numbers. */
 function toLocation(row: {
@@ -244,10 +275,21 @@ export const prismaMasterStore: MasterStore = {
   },
 
   async listTeams(): Promise<TeamRecord[]> {
-    return db().team.findMany({
-      select: { id: true, name: true, isActive: true, maxActiveAssignments: true },
-      orderBy: [{ isActive: "desc" }, { name: "asc" }],
-    });
+    const prisma = db();
+    // One grouped query instead of one count per team: no N+1.
+    const [teams, counts] = await Promise.all([
+      prisma.team.findMany({
+        select: { id: true, name: true, isActive: true, maxActiveAssignments: true },
+        orderBy: [{ isActive: "desc" }, { name: "asc" }],
+      }),
+      prisma.reportTeamAssignment.groupBy({
+        by: ["teamId"],
+        where: { status: "AKTIF" },
+        _count: { _all: true },
+      }),
+    ]);
+    const byTeam = new Map(counts.map(row => [row.teamId, row._count._all]));
+    return teams.map(team => ({ ...team, activeAssignmentCount: byTeam.get(team.id) ?? 0 }));
   },
 
   // ------------------------------------------------------------- mutations
@@ -434,7 +476,7 @@ export const prismaMasterStore: MasterStore = {
   },
 
   async createTeam(input, actorId) {
-    return db().$transaction(async tx =>
+    const created = await db().$transaction(async tx =>
       auditedWork(
         () =>
           tx.team.create({
@@ -454,6 +496,8 @@ export const prismaMasterStore: MasterStore = {
           }),
       ),
     );
+    // A team that was just created cannot have assignments yet.
+    return { ...created, activeAssignmentCount: 0 };
   },
 
   async updateTeam(id, input, actorId) {
@@ -489,6 +533,259 @@ export const prismaMasterStore: MasterStore = {
             data: auditData({
               actorId,
               entityType: "Team",
+              entityId: row.id,
+              action: "UPDATE",
+              before,
+              after: row,
+            }),
+          }),
+      ).then(async row => {
+        // Read the derived count inside the same transaction, after the lock is held.
+        const activeAssignmentCount = await tx.reportTeamAssignment.count({
+          where: { teamId: id, status: "AKTIF" },
+        });
+        return { ...row, activeAssignmentCount };
+      });
+    });
+  },
+
+  // --------------------------------------------------------- KTA (cards)
+
+  async listCards(attendantId) {
+    const attendant = await db().parkingAttendant.findUnique({
+      where: { id: attendantId },
+      select: { id: true },
+    });
+    if (!attendant) return null;
+    return db().attendantCard.findMany({
+      where: { attendantId },
+      select: CARD_SELECT,
+      orderBy: [{ validUntil: "desc" }, { issuedAt: "desc" }],
+    });
+  },
+
+  async createCard(attendantId, input, actorId) {
+    return db().$transaction(async tx => {
+      await lockRow(tx, "ParkingAttendant", attendantId, "Jukir tidak ditemukan.");
+      const created = await auditedWork(
+        () =>
+          tx.attendantCard.create({
+            data: {
+              attendantId,
+              cardNumber: input.cardNumber,
+              status: input.status,
+              validFrom: input.validFrom,
+              validUntil: input.validUntil,
+            },
+            select: CARD_SELECT,
+          }),
+        row =>
+          tx.auditLog.create({
+            data: auditData({
+              actorId,
+              entityType: "AttendantCard",
+              entityId: row.id,
+              action: "CREATE",
+              before: null,
+              after: row,
+            }),
+          }),
+      );
+      return created;
+    });
+  },
+
+  async updateCard(attendantId, cardId, input, actorId) {
+    return db().$transaction(async tx => {
+      // Locking the attendant serialises every card and placement write for that person.
+      await lockRow(tx, "ParkingAttendant", attendantId, "Jukir tidak ditemukan.");
+      const before = await tx.attendantCard.findFirst({
+        where: { id: cardId, attendantId },
+        select: CARD_SELECT,
+      });
+      if (!before) throw new MasterNotFound("KTA tidak ditemukan.");
+
+      if (input.status !== undefined && input.status !== before.status) {
+        if (!CARD_TRANSITIONS[before.status].includes(input.status)) {
+          throw new MasterConflict(
+            `Transisi status KTA dari ${before.status} ke ${input.status} tidak diizinkan.`,
+            "INVALID_STATUS_TRANSITION",
+          );
+        }
+      }
+
+      if (input.validUntil !== undefined && input.validUntil < before.validFrom) {
+        throw new MasterValidation("validUntil tidak boleh lebih awal dari validFrom.");
+      }
+
+      // Only genuinely changed fields are written; sending the stored value back is a
+      // no-op and must not produce an audit row.
+      const data: { status?: CardRecord["status"]; validUntil?: Date } = {};
+      if (input.status !== undefined && input.status !== before.status) {
+        data.status = input.status;
+      }
+      if (
+        input.validUntil !== undefined &&
+        input.validUntil.getTime() !== before.validUntil.getTime()
+      ) {
+        data.validUntil = input.validUntil;
+      }
+      if (data.status === undefined && data.validUntil === undefined) {
+        return before;
+      }
+
+      return auditedWork(
+        () => tx.attendantCard.update({ where: { id: cardId }, data, select: CARD_SELECT }),
+        row =>
+          tx.auditLog.create({
+            data: auditData({
+              actorId,
+              entityType: "AttendantCard",
+              entityId: row.id,
+              action: "UPDATE",
+              before,
+              after: row,
+            }),
+          }),
+      );
+    });
+  },
+
+  // ---------------------------------------------------- placements
+
+  async listPlacements(attendantId) {
+    const attendant = await db().parkingAttendant.findUnique({
+      where: { id: attendantId },
+      select: { id: true },
+    });
+    if (!attendant) return null;
+    return db().attendantAssignment.findMany({
+      where: { attendantId },
+      select: PLACEMENT_SELECT,
+      orderBy: [{ startAt: "desc" }],
+    });
+  },
+
+  async createPlacement(attendantId, input, actorId) {
+    return db().$transaction(async tx => {
+      // Lock order is always ParkingAttendant first, then ParkingLocation, then
+      // AttendantAssignment. Every write path in this module follows that order.
+      await lockRow(tx, "ParkingAttendant", attendantId, "Jukir tidak ditemukan.");
+      const attendant = await tx.parkingAttendant.findUnique({
+        where: { id: attendantId },
+        select: { id: true, isActive: true },
+      });
+      if (!attendant) throw new MasterNotFound("Jukir tidak ditemukan.");
+      if (!attendant.isActive) {
+        throw new MasterConflict("Jukir tidak aktif sehingga tidak dapat ditempatkan.");
+      }
+
+      await lockRow(tx, "ParkingLocation", input.locationId, "Lokasi tidak ditemukan.");
+      const location = await tx.parkingLocation.findUnique({
+        where: { id: input.locationId },
+        select: { id: true, status: true, name: true },
+      });
+      if (!location) throw new MasterNotFound("Lokasi tidak ditemukan.");
+      if (location.status !== "RESMI_AKTIF") {
+        throw new MasterConflict(
+          `Lokasi ${location.name} tidak berstatus RESMI_AKTIF sehingga tidak dapat dipakai untuk penempatan.`,
+        );
+      }
+
+      // The attendant must hold an AKTIF KTA valid on the calendar day the placement
+      // starts. It does not have to cover the whole placement period, and validity is
+      // inclusive on both ends of validFrom/validUntil.
+      const cards = await tx.attendantCard.findMany({
+        where: { attendantId },
+        select: { cardNumber: true, status: true, validFrom: true, validUntil: true },
+      });
+      if (!cards.some(card => cardActiveAt(card, input.startAt))) {
+        throw new MasterConflict(
+          "Jukir tidak memiliki KTA AKTIF yang berlaku pada tanggal mulai penempatan.",
+        );
+      }
+
+      // Read the set while holding the attendant lock, so a concurrent create for the
+      // same attendant cannot commit between this check and the insert.
+      const existing = await tx.attendantAssignment.findMany({
+        where: { attendantId },
+        select: { id: true, startAt: true, endAt: true },
+      });
+      const candidate = { startAt: input.startAt, endAt: null };
+      if (findOverlap(candidate, existing)) {
+        throw new MasterConflict(
+          "Penempatan tumpang tindih dengan periode penempatan lain milik jukir ini.",
+        );
+      }
+
+      return auditedWork(
+        () =>
+          tx.attendantAssignment.create({
+            data: { attendantId, locationId: input.locationId, startAt: input.startAt },
+            select: PLACEMENT_SELECT,
+          }),
+        row =>
+          tx.auditLog.create({
+            data: auditData({
+              actorId,
+              entityType: "AttendantAssignment",
+              entityId: row.id,
+              action: "CREATE",
+              before: null,
+              after: row,
+            }),
+          }),
+      );
+    });
+  },
+
+  async endPlacement(attendantId, placementId, input, actorId) {
+    return db().$transaction(async tx => {
+      await lockRow(tx, "ParkingAttendant", attendantId, "Jukir tidak ditemukan.");
+      const before = await tx.attendantAssignment.findFirst({
+        where: { id: placementId, attendantId },
+        select: PLACEMENT_SELECT,
+      });
+      if (!before) throw new MasterNotFound("Penempatan tidak ditemukan.");
+
+      // Idempotent only while the caller does not ask for a different end. Repeating the
+      // stored endAt returns the record untouched and writes no second audit row; asking
+      // for a different end is a conflict because the stored history is final.
+      if (before.endAt !== null) {
+        if (before.endAt.getTime() === input.endAt.getTime()) return before;
+        throw new MasterConflict(
+          "Penempatan sudah berakhir. endAt yang tersimpan tidak dapat diubah.",
+        );
+      }
+
+      if (input.endAt.getTime() <= before.startAt.getTime()) {
+        throw new MasterValidation("endAt harus lebih akhir dari startAt.");
+      }
+
+      // Shortening can still collide with a later placement, so re-check under the lock.
+      const others = await tx.attendantAssignment.findMany({
+        where: { attendantId },
+        select: { id: true, startAt: true, endAt: true },
+      });
+      const shortened = { id: placementId, startAt: before.startAt, endAt: input.endAt };
+      if (findOverlap(shortened, others, placementId)) {
+        throw new MasterConflict(
+          "endAt menghasilkan tumpang tindih dengan penempatan lain milik jukir ini.",
+        );
+      }
+
+      return auditedWork(
+        () =>
+          tx.attendantAssignment.update({
+            where: { id: placementId },
+            data: { endAt: input.endAt },
+            select: PLACEMENT_SELECT,
+          }),
+        row =>
+          tx.auditLog.create({
+            data: auditData({
+              actorId,
+              entityType: "AttendantAssignment",
               entityId: row.id,
               action: "UPDATE",
               before,

@@ -7,7 +7,7 @@ import { classifyFailure, isDatabaseUnavailable } from "../src/modules/master/er
 import { createMasterRouter } from "../src/modules/master";
 import type { MasterStore } from "../src/modules/master/store";
 import type { AuthStore } from "../src/modules/auth/store";
-import { notImplementedWrites } from "./support/master-fakes";
+import { notImplementedHistory, notImplementedWrites } from "./support/master-fakes";
 
 // ---------------------------------------------------------------- pagination
 
@@ -165,6 +165,7 @@ test("classification is stable for the real Prisma P1001 shape observed at runti
 const boom = (error: unknown) => () => { throw error; };
 const baseStore: MasterStore = {
   ...notImplementedWrites,
+  ...notImplementedHistory,
   async listCategories() { return []; },
   async listLocations() { return { rows: [], total: 0 }; },
   async findLocation() { return null; },

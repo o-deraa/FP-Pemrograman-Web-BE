@@ -71,6 +71,25 @@ export type TeamRecord = {
   name: string;
   isActive: boolean;
   maxActiveAssignments: number;
+  /** Number of report-team assignments currently in status AKTIF. */
+  activeAssignmentCount: number;
+};
+
+/** Administrative card view: the full number is visible to ADMIN only. */
+export type CardRecord = {
+  id: string;
+  cardNumber: string;
+  status: CardStatus;
+  validFrom: Date;
+  validUntil: Date;
+};
+
+export type PlacementRecord = {
+  id: string;
+  attendantId: string;
+  locationId: string;
+  startAt: Date;
+  endAt: Date | null;
 };
 
 export type LocationQuery = {
@@ -131,6 +150,18 @@ export type TeamUpdateInput = {
   maxActiveAssignments?: number;
 };
 
+export type CardCreateInput = {
+  cardNumber: string;
+  validFrom: Date;
+  validUntil: Date;
+  status: CardStatus;
+};
+/** `cardNumber` and `validFrom` are immutable: the contract only allows status and validUntil. */
+export type CardUpdateInput = { status?: CardStatus; validUntil?: Date };
+
+export type PlacementCreateInput = { locationId: string; startAt: Date };
+export type PlacementEndInput = { endAt: Date };
+
 export interface MasterReadStore {
   listCategories(): Promise<CategoryRecord[]>;
   listLocations(query: LocationQuery): Promise<Page<LocationRecord>>;
@@ -138,6 +169,10 @@ export interface MasterReadStore {
   listAttendants(query: AttendantQuery): Promise<Page<AttendantSummaryRecord>>;
   findAttendant(id: string): Promise<AttendantDetailRecord | null>;
   listTeams(): Promise<TeamRecord[]>;
+  /** Full card history for one attendant, newest validUntil first. Null when the attendant does not exist. */
+  listCards(attendantId: string): Promise<CardRecord[] | null>;
+  /** Full placement history for one attendant, newest startAt first. Null when the attendant does not exist. */
+  listPlacements(attendantId: string): Promise<PlacementRecord[] | null>;
 }
 
 export interface MasterWriteStore {
@@ -154,6 +189,19 @@ export interface MasterWriteStore {
   updateAttendant(id: string, input: AttendantUpdateInput, actorId: string): Promise<AttendantPublicRecord>;
   createTeam(input: TeamCreateInput, actorId: string): Promise<TeamRecord>;
   updateTeam(id: string, input: TeamUpdateInput, actorId: string): Promise<TeamRecord>;
+
+  /** Creates a KTA for the attendant. Throws MasterNotFound or MasterConflict (duplicate number). */
+  createCard(attendantId: string, input: CardCreateInput, actorId: string): Promise<CardRecord>;
+  /** Updates status and/or validUntil. Throws MasterConflict for an illegal status transition. */
+  updateCard(attendantId: string, cardId: string, input: CardUpdateInput, actorId: string): Promise<CardRecord>;
+
+  /** Creates a placement. Throws MasterConflict when the profile/location is ineligible or the interval overlaps. */
+  createPlacement(attendantId: string, input: PlacementCreateInput, actorId: string): Promise<PlacementRecord>;
+  /**
+   * Ends a placement. Idempotent: when `endAt` is already set the stored record is returned
+   * unchanged and no audit row is written.
+   */
+  endPlacement(attendantId: string, placementId: string, input: PlacementEndInput, actorId: string): Promise<PlacementRecord>;
 }
 
 export interface MasterStore extends MasterReadStore, MasterWriteStore {}

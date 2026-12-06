@@ -114,3 +114,30 @@ export function parseDateTime(value: string | undefined, name: string): Parsed<D
   if (Number.isNaN(parsed.getTime())) return bad(`Parameter "${name}" bukan tanggal yang valid.`);
   return ok(parsed);
 }
+
+const DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+/**
+ * Parses a `format: date` value as a UTC calendar day.
+ *
+ * A round-trip check is required: `new Date("2026-02-30")` silently rolls over to
+ * 2 March, which would store a date the client never asked for. Anything that does not
+ * survive the round trip is rejected instead.
+ */
+export function parseDateOnly(value: string | undefined, name: string): Parsed<Date | undefined> {
+  if (value === undefined || value === "") return ok(undefined);
+  const match = DATE_ONLY.exec(value);
+  if (!match) return bad(`Parameter "${name}" harus berupa tanggal dengan format YYYY-MM-DD.`);
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const parsed = new Date(Date.UTC(year, month - 1, day));
+  if (
+    parsed.getUTCFullYear() !== year ||
+    parsed.getUTCMonth() !== month - 1 ||
+    parsed.getUTCDate() !== day
+  ) {
+    return bad(`Parameter "${name}" bukan tanggal kalender yang valid.`);
+  }
+  return ok(parsed);
+}

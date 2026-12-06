@@ -3,8 +3,10 @@ import type { AuthConfig } from "../auth/routes";
 import { requireRole, requireSession, requireSessionCsrf } from "../auth/routes";
 import type { AuthStore } from "../auth/store";
 import { attendantsRouter } from "./attendants";
+import { cardsRouter } from "./cards";
 import { categoriesRouter } from "./categories";
 import { locationsRouter } from "./locations";
+import { placementsRouter } from "./placements";
 import { prismaMasterStore } from "./prisma-store";
 import type { MasterStore } from "./store";
 import { teamsRouter } from "./teams";
@@ -37,6 +39,8 @@ export function createMasterRouter({ authStore, authConfig, store }: MasterRoute
   router.use(categoriesRouter(dataStore, adminWrite));
   router.use(locationsRouter(dataStore, adminWrite));
   router.use(attendantsRouter(dataStore, adminWrite));
+  router.use(cardsRouter(dataStore, adminRead, adminWrite));
+  router.use(placementsRouter(dataStore, adminRead, adminWrite));
   router.use(teamsRouter(dataStore, adminRead, adminWrite));
 
   return router;

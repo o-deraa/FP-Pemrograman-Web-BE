@@ -1,6 +1,6 @@
 import type { Response } from "express";
 import { ERROR_CODES } from "../../constants/domain";
-import { classifyFailure, isMissingRecord, MasterConflict, MasterNotFound, uniqueViolationTarget } from "./errors";
+import { classifyFailure, isMissingRecord, MasterConflict, MasterNotFound, MasterValidation, uniqueViolationTarget } from "./errors";
 
 export const fail = (res: Response, status: number, code: string, message: string) =>
   res.status(status).json({ error: { code, message } });
@@ -46,6 +46,10 @@ export function readFailure(res: Response, cause: unknown, unavailableMessage: s
 export function writeFailure(res: Response, cause: unknown, unavailableMessage: string): void {
   if (cause instanceof MasterNotFound) {
     notFound(res, cause.message);
+    return;
+  }
+  if (cause instanceof MasterValidation) {
+    invalidBody(res, cause.message);
     return;
   }
   if (cause instanceof MasterConflict) {

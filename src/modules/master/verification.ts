@@ -34,7 +34,6 @@ export type PublicCard = {
 export type PublicPlacement = {
   id: string;
   locationId: string;
-  locationName: string;
   startAt: Date;
   endAt: Date | null;
 };
@@ -90,7 +89,6 @@ const publicCard = (card: AttendantCardRecord): PublicCard => ({
 const publicPlacement = (placement: AttendantAssignmentRecord): PublicPlacement => ({
   id: placement.id,
   locationId: placement.location.id,
-  locationName: placement.location.name,
   startAt: placement.startAt,
   endAt: placement.endAt,
 });
