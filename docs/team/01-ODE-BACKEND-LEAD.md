@@ -111,3 +111,14 @@ Menjaga baseline arsitektur dan integrasi tim sambil menuntaskan **API master da
 Buat PR kecil per modul (misalnya verifikasi jukir, lalu master data, lalu integrasi). Setiap PR berisi: daftar endpoint, hasil tes, catatan migration/contract, keamanan, status DB, serta kebutuhan FE. **Jangan jadikan semua pekerjaan satu PR sangat besar.**
 
 **Definition of Done mengikuti `/PROJECT.md`.**
+
+## 9. Quality gate CI dan merge (berlaku sekarang)
+
+- `main` backend dilindungi Ruleset `Protect main` (ID `28859641`). Setiap perubahan masuk lewat Pull Request; tidak ada commit langsung ke `main`, termasuk dari ketua.
+- Required status check: **`Backend quality gates`** dari `.github/workflows/backend-ci.yml`. Isinya `npm ci`, `prisma generate`, `npm run typecheck`, `npm test` (suite default), `prisma validate`, dan Redocly lint `docs/openapi.yaml`.
+- Branch PR harus up-to-date dengan `main`. Sinkronkan dengan `git merge origin/main` sebelum merge; bila `main` bergerak setelah CI hijau, jalankan ulang CI.
+- Tidak ada bypass untuk agent maupun admin. Jangan menonaktifkan atau melewati required check agar merge bisa dipercepat.
+- Review dan merge tetap manual oleh Ode. Agent berhenti setelah PR dibuat dan tidak melakukan merge.
+- Perubahan Ruleset atau repository settings memerlukan izin eksplisit.
+- Suite PostgreSQL nyata (`tests/master-postgres.test.ts`) bersifat opt-in dan hanya boleh dijalankan pada database testing terisolasi dengan `P5C2_TEST_DATABASE_URL`, `P5C2_TEST_BRANCH_ID`, dan `P5C2_ALLOW_DB_WRITES=1`. Laporkan hasil suite default dan hasil suite PostgreSQL secara terpisah; `SKIPPED` bukan `PASS`.
+- CI memakai Node.js 24. Bila verifikasi lokal dijalankan pada Node 26, catat sebagai penyimpangan dari `engines` (`>=24 <25`).
