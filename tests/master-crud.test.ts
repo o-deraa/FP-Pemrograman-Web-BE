@@ -7,6 +7,7 @@ import { SignJWT } from "jose";
 import { createMasterRouter } from "../src/modules/master";
 import { MasterConflict, MasterNotFound } from "../src/modules/master/errors";
 import { FIELD_LIMITS } from "../src/modules/master/limits";
+import { notImplementedHistory } from "./support/master-fakes";
 import type {
   AttendantDetailRecord,
   AttendantPublicRecord,
@@ -67,6 +68,7 @@ const toPublic = (row: AttendantDetailRecord): AttendantPublicRecord => {
 };
 
 const store: MasterStore = {
+  ...notImplementedHistory,
   async listCategories() { return [...categories.values()]; },
   async listLocations({ search, status, page, limit }: LocationQuery) {
     const rows = [...locations.values()].filter(row =>
@@ -191,6 +193,7 @@ const store: MasterStore = {
       name: input.name,
       isActive: true,
       maxActiveAssignments: input.maxActiveAssignments,
+      activeAssignmentCount: 0,
     };
     teams.set(row.id, row);
     audit({ actorId, entityType: "Team", entityId: row.id, action: "CREATE", before: null, after: row });
@@ -214,6 +217,7 @@ const store: MasterStore = {
       ...(input.name !== undefined ? { name: input.name } : {}),
       ...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
       ...(input.maxActiveAssignments !== undefined ? { maxActiveAssignments: input.maxActiveAssignments } : {}),
+      activeAssignmentCount: activeAssignments.get(id) ?? 0,
     };
     teams.set(id, after);
     audit({ actorId, entityType: "Team", entityId: id, action: "UPDATE", before, after });

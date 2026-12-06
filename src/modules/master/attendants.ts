@@ -18,6 +18,7 @@ import {
   writeFailure,
 } from "./respond";
 import type { MasterStore } from "./store";
+import { formatDateOnly } from "./dates";
 import { FIELD_LIMITS } from "./limits";
 import { parseDateTime, parsePagination, parseSearch, parseUuid, pathParam, single } from "./validate";
 import { SIMULATION_NOTE, verifyAttendant } from "./verification";
@@ -176,7 +177,14 @@ export function attendantsRouter(store: MasterStore, admin: RequestHandler[]): R
         sourceType: attendant?.sourceType ?? "SIMULASI",
         note: outcome.note,
         disclaimer: SIMULATION_NOTE,
-        card: outcome.card,
+        card: outcome.card
+          ? {
+              cardNumberMasked: outcome.card.cardNumberMasked,
+              status: outcome.card.status,
+              validFrom: formatDateOnly(outcome.card.validFrom),
+              validUntil: formatDateOnly(outcome.card.validUntil),
+            }
+          : null,
         placement: outcome.placement
           ? {
               id: outcome.placement.id,

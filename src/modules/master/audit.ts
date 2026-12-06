@@ -13,7 +13,9 @@ export type AuditEntityType =
   | "ReportCategory"
   | "ParkingLocation"
   | "ParkingAttendant"
-  | "Team";
+  | "Team"
+  | "AttendantCard"
+  | "AttendantAssignment";
 
 export type AuditEntry = {
   actorId: string;

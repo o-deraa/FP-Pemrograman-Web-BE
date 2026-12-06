@@ -8,6 +8,7 @@
  *    or coerced silently.
  */
 import type { Parsed } from "./validate";
+import { parseDateOnly, parseDateTime } from "./validate";
 
 const ok = <T>(value: T): Parsed<T> => ({ ok: true, value });
 const bad = <T>(message: string): Parsed<T> => ({ ok: false, message });
@@ -42,7 +43,11 @@ export function requireAnyField(body: Record<string, unknown>, allowed: readonly
   return ok(true);
 }
 
-export type StringRule = { min: number; max: number };
+/**
+ * `max` is optional and, when omitted, means the contract sets no upper bound. Fields
+ * governed by an agreed limit always pass one; see `limits.ts`.
+ */
+export type StringRule = { min: number; max?: number };
 
 function checkString(value: unknown, name: string, rule: StringRule): Parsed<string> {
   if (typeof value !== "string") return bad(`Field "${name}" harus berupa teks.`);
@@ -50,7 +55,7 @@ function checkString(value: unknown, name: string, rule: StringRule): Parsed<str
   if (trimmed.length < rule.min) {
     return bad(`Field "${name}" minimal ${rule.min} karakter.`);
   }
-  if (trimmed.length > rule.max) {
+  if (rule.max !== undefined && trimmed.length > rule.max) {
     return bad(`Field "${name}" maksimal ${rule.max} karakter.`);
   }
   return ok(trimmed);
@@ -179,4 +184,39 @@ function checkEnum<T extends string>(value: unknown, name: string, allowed: read
     return bad(`Field "${name}" harus salah satu dari: ${allowed.join(", ")}.`);
   }
   return ok(value as T);
+}
+
+/**
+ * `format: date` fields. Rejects impossible calendar dates such as 2026-02-30 instead of
+ * letting them roll over to the next month.
+ */
+export function requireDateOnly(body: Record<string, unknown>, name: string): Parsed<Date> {
+  if (!has(body, name)) return bad(`Field "${name}" wajib diisi.`);
+  const value = body[name];
+  if (typeof value !== "string") return bad(`Field "${name}" harus berupa teks tanggal.`);
+  const parsed = parseDateOnly(value, name);
+  if (!parsed.ok) return bad(parsed.message);
+  if (!parsed.value) return bad(`Field "${name}" wajib diisi.`);
+  return ok(parsed.value);
+}
+
+export function optionalDateOnly(
+  body: Record<string, unknown>,
+  name: string,
+): Parsed<Date | undefined> {
+  if (!has(body, name)) return ok(undefined);
+  const value = body[name];
+  if (typeof value !== "string") return bad(`Field "${name}" harus berupa teks tanggal.`);
+  return parseDateOnly(value, name);
+}
+
+/** `format: date-time` fields. */
+export function requireDateTime(body: Record<string, unknown>, name: string): Parsed<Date> {
+  if (!has(body, name)) return bad(`Field "${name}" wajib diisi.`);
+  const value = body[name];
+  if (typeof value !== "string") return bad(`Field "${name}" harus berupa teks tanggal-waktu.`);
+  const parsed = parseDateTime(value, name);
+  if (!parsed.ok) return bad(parsed.message);
+  if (!parsed.value) return bad(`Field "${name}" wajib diisi.`);
+  return ok(parsed.value);
 }

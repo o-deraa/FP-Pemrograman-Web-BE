@@ -14,7 +14,7 @@ import type {
   TeamRecord,
 } from "../src/modules/master/store";
 import type { AuthStore, SessionRecord, UserRecord } from "../src/modules/auth/store";
-import { notImplementedWrites } from "./support/master-fakes";
+import { notImplementedHistory, notImplementedWrites } from "./support/master-fakes";
 
 const LOCATION_A = "11111111-1111-4111-8111-111111111111";
 const LOCATION_B = "22222222-2222-4222-8222-222222222222";
@@ -55,12 +55,13 @@ const attendantDetail: AttendantDetailRecord = {
 };
 
 const teams: TeamRecord[] = [
-  { id: "team-1", name: "Tim Alpha", isActive: true, maxActiveAssignments: 5 },
-  { id: "team-2", name: "Tim Beta", isActive: false, maxActiveAssignments: 3 },
+  { id: "team-1", name: "Tim Alpha", isActive: true, maxActiveAssignments: 5, activeAssignmentCount: 2 },
+  { id: "team-2", name: "Tim Beta", isActive: false, maxActiveAssignments: 3, activeAssignmentCount: 0 },
 ];
 
 const masterStore: MasterStore = {
   ...notImplementedWrites,
+  ...notImplementedHistory,
   async listCategories() { return categories; },
   async listLocations({ search, status, page, limit }) {
     const filtered = locations.filter(row =>
@@ -243,7 +244,8 @@ test("teams require an admin session", async () => {
   assert.equal(allowed.status, 200);
   const body = await allowed.json();
   assert.equal(body.data.length, 2);
-  assert.deepEqual(Object.keys(body.data[0]).sort(), ["id", "isActive", "maxActiveAssignments", "name"]);
+  assert.deepEqual(Object.keys(body.data[0]).sort(), ["activeAssignmentCount", "id", "isActive", "maxActiveAssignments", "name"]);
+  assert.equal(body.data[0].activeAssignmentCount, 2);
 });
 
 test("public master endpoints stay reachable without a session", async () => {

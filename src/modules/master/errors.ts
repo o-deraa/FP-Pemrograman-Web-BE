@@ -118,6 +118,17 @@ export class MasterConflict extends Error {
 }
 
 /**
+ * Raised by the store when a rule can only be checked against data it has just read,
+ * such as "validUntil may not precede the stored validFrom". Maps to 422.
+ */
+export class MasterValidation extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "MasterValidation";
+  }
+}
+
+/**
  * Returns the conflicting field(s) for a Prisma unique-constraint violation (P2002),
  * or null when the error is something else.
  *
