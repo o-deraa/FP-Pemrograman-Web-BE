@@ -50,7 +50,8 @@ Simpan `DATABASE_URL`/`DATABASE_URL_POOLED` dan `DIRECT_URL` di backend seperti 
 - Tidak boleh memaparkan `storageKey`, Access Key ID, Secret Access Key, atau endpoint internal yang mengandung kredensial pada publik.
 - Kebijakan penghapusan permanen dan retensi bukti perlu disetujui manusia; jangan implementasi delete massal otomatis.
 
-## Test minimum (manual/local, CI tidak wajib)
+## Test minimum (manual/local; gate CI backend wajib lulus)
+- Uji storage dan upload foto belum tercakup gate `Backend quality gates` (gate hanya menjalankan suite default, typecheck, `prisma validate`, dan lint OpenAPI). Jalankan pemeriksaan berikut secara manual di lingkungan development.
 - Upload foto valid dan cek record `ReportEvidence` tersimpan.
 - Terima satu file valid di bawah 10 MiB dan tepat 10 MiB, serta tiga foto valid; tolak file di atas 10 MiB (413), file keempat, format tidak didukung, dan pengguna tanpa izin. Uji batas admin `evidenceFile` yang sama serta kesesuaian FE/BE.
 - Simulasikan putusnya koneksi S3 serta gagal query DB: verifikasi tidak ada status/log setengah tersimpan dan object baru dibersihkan.

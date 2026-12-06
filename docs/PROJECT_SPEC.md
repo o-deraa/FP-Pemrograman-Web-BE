@@ -184,7 +184,7 @@ Kunci: FK, indeks lokasi/status/waktu, unique ID/kode jukir, nomor KTA, kode lap
 ## 15. Non-functional & quality gates
 - Ketersediaan dev: FE `localhost:5173`, BE `localhost:3000` (konvensi; boleh beda via env).
 - Migrasi dan seed reproducible; `prisma migrate deploy` untuk deploy, jangan `migrate reset` di production.
-- TypeScript strict/lint/test (setelah init), ESLint/Prettier, GitHub Actions CI direkomendasikan.
+- TypeScript strict/lint/test (setelah init), ESLint/Prettier. GitHub Actions CI **wajib untuk backend**: setiap PR ke `main` harus lulus required check `Backend quality gates` (lihat `docs/GIT_BRANCH_POLICY.md`).
 - Error format seragam; response tidak mengandung stack trace; logging secukupnya dengan request id.
 - Foto dan data privat dipisah; CORS bukan pengganti authorization.
 - Performa: pagination server-side, indeks untuk pencarian umum; tidak ada angka SLA yang dibuat-buat.

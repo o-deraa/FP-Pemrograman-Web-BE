@@ -15,7 +15,7 @@ QA adalah tanggung jawab seluruh anggota; bug dikembalikan ke PIC modul. Ketua m
 4. Commit dan push hanya ke branch pribadi. Buat PR kecil dari branch tersebut ke `main`; **ketua review dan merge manual**. Ketika kerja ketua sendiri, gunakan branch pribadi juga setelah baseline `main`.
 5. Setelah `main` berubah, sinkronkan branch pribadi dengan `origin/main` secara aman; jangan force-push/overwrite perubahan anggota lain.
 6. API breaking change: ubah `docs/openapi.yaml` backend dan komunikasikan ke FE sebelum implementasi; schema/migration Prisma dikoordinasikan PIC database.
-7. GitHub Issues, milestone, dan CI **tidak wajib**; uji lokal tetap dilakukan.
+7. GitHub Issues dan milestone **tidak wajib**. **CI backend wajib lulus** pada setiap PR ke `main` (required check `Backend quality gates`); uji lokal tetap dilakukan. Rincian: `docs/GIT_BRANCH_POLICY.md`.
 8. Dilarang push `.env`, connection string, password, data pribadi, atau secret.
 
 Perintah dan stop rules lengkap: **`docs/GIT_BRANCH_POLICY.md`**.

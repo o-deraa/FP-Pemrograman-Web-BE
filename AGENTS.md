@@ -10,6 +10,12 @@ or current task is not explicitly provided, ask the user first and remain read-o
 Never work directly on `main`; never commit, push, create PR, or merge without
 appropriate explicit approval. Repo scan does not authorize changes.
 
+On the backend, `main` is protected by a ruleset. Every change arrives through a Pull
+Request, the required check `Backend quality gates` must pass, the PR branch must be
+up to date with `main`, and there is no bypass for agents or admins. The chair still
+reviews and merges manually. Ruleset and repository settings changes need explicit
+permission. Details: `docs/GIT_BRANCH_POLICY.md`.
+
 > **Penting:** Starter sudah memiliki kode awal. Baca struktur file dan dokumen `docs/IMPLEMENTATION_STATUS.md` (backend) / `README.md` (frontend) sebelum menjalankan instruksi bootstrap lama di bawah. Jangan timpa kode yang sudah ada.
 
 ---
@@ -22,7 +28,7 @@ appropriate explicit approval. Repo scan does not authorize changes.
 2. **Cek Git sebelum bekerja:** `git status --short`, `git branch --show-current`, dan `git remote -v`. Jika ada perubahan yang belum di-commit atau branch aktif bukan milik anggota tersebut, **jangan ubah, reset, checkout paksa, stash, atau buang pekerjaan**; laporkan dan minta arahan. Jangan menganggap `main` boleh diedit.
 3. **Jika branch pribadi belum ada**, setelah `main` dan `origin` siap serta working tree bersih: `git switch main` → `git pull --ff-only origin main` → `git switch -c <nama-singkat>` → `git push -u origin <nama-singkat>`. Jika branch sudah ada, checkout branch tersebut dan sinkronkan secara aman; jangan buat branch duplikat tiap task. Jika repo belum punya Git/initial commit, **ketua lebih dulu menyiapkan dan push baseline `main`** sebelum anggota membuat branch masing-masing.
 4. **Seluruh perubahan fitur, kontrak, seed, dokumentasi, perbaikan bug, dan pengujian dilakukan di branch pribadi anggota tersebut**; dilarang commit/push langsung ke `main`. Agent tidak boleh melakukan merge ke `main`, menghapus branch, force-push, rebase paksa, atau mengubah branch anggota lain. Semua merge ke `main` **dilakukan manual oleh ketua** setelah review.
-5. Setelah menyelesaikan task: jalankan pemeriksaan lokal relevan, commit kecil pada branch pribadi, push ke origin, dan siapkan Pull Request dari `<nama>` ke `main` (ketua yang memutuskan merge). Sertakan perubahan, hasil tes, dampak API/schema, dan keterbatasan. **GitHub Issues dan CI tidak diwajibkan.**
+5. Setelah menyelesaikan task: jalankan pemeriksaan lokal relevan, commit kecil pada branch pribadi, push ke origin, dan siapkan Pull Request dari `<nama>` ke `main` (ketua yang memutuskan merge). Sertakan perubahan, hasil tes, dampak API/schema, dan keterbatasan. **GitHub Issues tidak diwajibkan, tetapi CI backend wajib lulus** (required check `Backend quality gates`) sebelum merge; lihat `docs/GIT_BRANCH_POLICY.md`.
 6. Sebelum task berikutnya dan sesudah perubahan `main` hasil merge, sinkronkan branch pribadi dengan `origin/main` secara hati-hati (`git fetch origin` lalu `git merge origin/main` dari branch pribadi yang bersih). Jika konflik, jangan pilih overwrite otomatis; selesaikan dengan penanggung jawab kode. **Jangan menjalankan perintah Git yang destruktif** demi mengatasi konflik.
 7. Untuk inisialisasi awal oleh ketua, satu-satunya pengecualian adalah pembuatan *baseline* `main` pertama yang berisi starter dan dokumentasi. Setelah baseline tersebut dipush, ketua sendiri juga mengembangkan fitur lewat branch pribadinya.
 
@@ -37,7 +43,7 @@ appropriate explicit approval. Repo scan does not authorize changes.
 - Scope of v0.3: smoke connectivity + public simulated read-only samples; full app endpoints in OpenAPI are still future work. Don't report unimplemented endpoints as finished.
 - Use Prisma 7.10.1 with new `prisma-client` generator, `prisma.config.ts`, and `@prisma/adapter-pg`. Run generate after install; review before migration.
 - Do NOT enable automatic seed or migration at server startup. Never modify Neon billing or provision extra chargeable services automatically.
-- GitHub Issues and CI are skipped by decision; manual merge and local verification retained.
+- GitHub Issues are skipped by decision. Backend CI is now mandatory: the `Backend quality gates` check must pass before merge, and manual review and merge by the chair are retained.
 
 ---
 
@@ -106,7 +112,7 @@ When prompted to initialize the project:
 - Keep code readable and intentionally small; avoid unwarranted architecture (microservices, message brokers, real-time websocket) for MVP.
 
 ## Work process / definition of done
-- Work only on a scoped task in your personal `<nama>` branch; make incremental commits/PRs. GitHub Issues and CI are optional; team lead manually reviews/merges. Never rewrite unrelated code or silently change agreed decisions.
+- Work only on a scoped task in your personal `<nama>` branch; make incremental commits/PRs. GitHub Issues are optional. On the backend, CI must pass (required check `Backend quality gates`) and the team lead still reviews and merges manually. Never rewrite unrelated code or silently change agreed decisions.
 - Add tests for happy path, invalid status, full capacity, double/concurrent request, invalid duplicate references, privacy/authorization, rollback, and dashboard pagination correctness.
 - Run available typecheck, lint, unit/integration tests; disclose any test not run and why. Never claim something is working without a successful run.
 - Update README, OpenAPI, schema migration, and docs if behavior changes. No secrets in commit; stop and flag sensitive material.
