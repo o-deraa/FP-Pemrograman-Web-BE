@@ -300,6 +300,12 @@ paths:
       tags:
       - master
       summary: Tambah kategori (ADMIN)
+      description: |
+        Menambah kategori laporan. `name` di-trim lalu wajib unik; duplikat menghasilkan 409 CONFLICT.
+        Body yang memuat field di luar `name` ditolak 422. Wajib sesi ADMIN dan `X-CSRF-Token`. Setiap
+        mutasi menulis tepat satu AuditLog dalam transaksi yang sama dengan perubahan entitas. Kegagalan
+        tak terduga menghasilkan 500 INTERNAL_ERROR; gangguan database teridentifikasi menghasilkan 503
+        DATABASE_UNAVAILABLE.
       parameters:
       - $ref: '#/components/parameters/CsrfToken'
       requestBody:
@@ -314,6 +320,7 @@ paths:
                 name:
                   type: string
                   minLength: 1
+                  maxLength: 120
       responses:
         '201':
           description: Success
@@ -346,6 +353,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/DatabaseUnavailable'
       security:
       - cookieAuth: []
   /report-categories/{id}:
@@ -353,6 +364,14 @@ paths:
       tags:
       - master
       summary: Edit/nonaktifkan kategori (ADMIN)
+      description: |
+        Mengubah nama dan/atau menonaktifkan kategori. Menonaktifkan (`isActive: false`) tidak menghapus
+        baris dan tidak memutus referensi laporan lama. Body kosong atau berisi field asing ditolak 422.
+        Nama duplikat menghasilkan 409 CONFLICT. `id` yang tidak valid menghasilkan 400
+        VALIDATION_ERROR; entitas yang tidak ada menghasilkan 404 NOT_FOUND. Setiap mutasi menulis tepat
+        satu AuditLog dalam transaksi yang sama dengan perubahan entitas. Kegagalan tak terduga
+        menghasilkan 500 INTERNAL_ERROR; gangguan database teridentifikasi menghasilkan 503
+        DATABASE_UNAVAILABLE.
       parameters:
       - &id001
         name: id
@@ -372,6 +391,7 @@ paths:
                 name:
                   type: string
                   minLength: 1
+                  maxLength: 120
                 isActive:
                   type: boolean
       responses:
@@ -406,6 +426,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/DatabaseUnavailable'
       security:
       - cookieAuth: []
   /parking-locations:
@@ -476,6 +500,13 @@ paths:
       tags:
       - locations
       summary: Tambah lokasi (ADMIN)
+      description: |
+        Menambah titik parkir. `code` wajib unik; `latitude` -90..90 dan `longitude` -180..180 dengan
+        maksimal 7 angka desimal agar tidak dibulatkan diam-diam oleh kolom Decimal(10,7). `sourceType`
+        selalu SIMULASI dan tidak boleh dikirim klien. Duplikat `code` menghasilkan 409 CONFLICT. Setiap
+        mutasi menulis tepat satu AuditLog dalam transaksi yang sama dengan perubahan entitas. Kegagalan
+        tak terduga menghasilkan 500 INTERNAL_ERROR; gangguan database teridentifikasi menghasilkan 503
+        DATABASE_UNAVAILABLE.
       parameters:
       - $ref: '#/components/parameters/CsrfToken'
       requestBody:
@@ -494,9 +525,11 @@ paths:
                 code:
                   type: string
                   minLength: 1
+                  maxLength: 64
                 name:
                   type: string
                   minLength: 1
+                  maxLength: 120
                 latitude:
                   type: number
                   minimum: -90
@@ -539,6 +572,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/DatabaseUnavailable'
       security:
       - cookieAuth: []
   /parking-locations/{id}:
@@ -580,6 +617,14 @@ paths:
       tags:
       - locations
       summary: Edit atau nonaktifkan lokasi (ADMIN)
+      description: |
+        Mengubah nama, status, dan/atau catatan alamat. `code`, `latitude`, dan `longitude` tidak dapat
+        diubah lewat PATCH sesuai kontrak P2. Menonaktifkan dengan `status: NONAKTIF` tidak menghapus
+        baris dan tidak merusak riwayat laporan maupun penempatan. `addressNote: null` mengosongkan
+        catatan. `id` yang tidak valid menghasilkan 400 VALIDATION_ERROR; entitas yang tidak ada
+        menghasilkan 404 NOT_FOUND. Setiap mutasi menulis tepat satu AuditLog dalam transaksi yang sama
+        dengan perubahan entitas. Kegagalan tak terduga menghasilkan 500 INTERNAL_ERROR; gangguan
+        database teridentifikasi menghasilkan 503 DATABASE_UNAVAILABLE.
       parameters:
       - *id001
       - $ref: '#/components/parameters/CsrfToken'
@@ -594,10 +639,12 @@ paths:
                 name:
                   type: string
                   minLength: 1
+                  maxLength: 120
                 status:
                   $ref: '#/components/schemas/LocationStatus'
                 addressNote:
                   type: string
+                  maxLength: 500
       responses:
         '200':
           description: Success
@@ -630,6 +677,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/DatabaseUnavailable'
       security:
       - cookieAuth: []
   /attendants:
@@ -706,6 +757,12 @@ paths:
       tags:
       - attendants
       summary: Tambah jukir (ADMIN)
+      description: |
+        Menambah jukir. `code` wajib unik; `name` minimal 2 karakter. `sourceType` selalu SIMULASI.
+        Jukir baru belum memiliki KTA maupun penempatan. Duplikat `code` menghasilkan 409 CONFLICT.
+        Setiap mutasi menulis tepat satu AuditLog dalam transaksi yang sama dengan perubahan entitas.
+        Kegagalan tak terduga menghasilkan 500 INTERNAL_ERROR; gangguan database teridentifikasi
+        menghasilkan 503 DATABASE_UNAVAILABLE.
       parameters:
       - $ref: '#/components/parameters/CsrfToken'
       requestBody:
@@ -721,9 +778,11 @@ paths:
                 code:
                   type: string
                   minLength: 1
+                  maxLength: 64
                 name:
                   type: string
                   minLength: 2
+                  maxLength: 120
       responses:
         '201':
           description: Success
@@ -756,6 +815,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/DatabaseUnavailable'
       security:
       - cookieAuth: []
   /attendants/{id}:
@@ -797,6 +860,13 @@ paths:
       tags:
       - attendants
       summary: Edit jukir (ADMIN)
+      description: |
+        Mengubah nama dan/atau menonaktifkan profil jukir. Menonaktifkan (`isActive: false`) tidak
+        menghapus KTA, penempatan, maupun riwayat laporan. Respons tidak pernah memuat nomor KTA
+        lengkap. `id` yang tidak valid menghasilkan 400 VALIDATION_ERROR; entitas yang tidak ada
+        menghasilkan 404 NOT_FOUND. Setiap mutasi menulis tepat satu AuditLog dalam transaksi yang sama
+        dengan perubahan entitas. Kegagalan tak terduga menghasilkan 500 INTERNAL_ERROR; gangguan
+        database teridentifikasi menghasilkan 503 DATABASE_UNAVAILABLE.
       parameters:
       - *id001
       - $ref: '#/components/parameters/CsrfToken'
@@ -811,6 +881,7 @@ paths:
                 name:
                   type: string
                   minLength: 2
+                  maxLength: 120
                 isActive:
                   type: boolean
       responses:
@@ -845,6 +916,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/DatabaseUnavailable'
       security:
       - cookieAuth: []
   /attendants/{id}/verification:
@@ -1147,6 +1222,11 @@ paths:
       tags:
       - teams
       summary: Daftar pilihan tim untuk ADMIN
+      description: |
+        Sumber dropdown penugasan untuk admin. Tim dengan `isActive=false` tetap dikembalikan
+        agar histori dan halaman admin lengkap, tetapi TIDAK boleh dipilih untuk penugasan baru.
+        Penyaringan tim aktif untuk penugasan baru dilakukan oleh modul reports saat membuat
+        penugasan, bukan dengan menyembunyikan baris di endpoint ini.
       responses:
         '200':
           description: Success
@@ -1191,6 +1271,12 @@ paths:
       tags:
       - teams
       summary: Tambah tim (ADMIN)
+      description: |
+        Menambah tim. `name` wajib unik; `maxActiveAssignments` bilangan bulat minimal 1 dan tidak
+        melebihi batas integer 32-bit. Duplikat `name` menghasilkan 409 CONFLICT. Setiap mutasi menulis
+        tepat satu AuditLog dalam transaksi yang sama dengan perubahan entitas. Kegagalan tak terduga
+        menghasilkan 500 INTERNAL_ERROR; gangguan database teridentifikasi menghasilkan 503
+        DATABASE_UNAVAILABLE.
       parameters:
       - $ref: '#/components/parameters/CsrfToken'
       requestBody:
@@ -1206,6 +1292,7 @@ paths:
                 name:
                   type: string
                   minLength: 1
+                  maxLength: 120
                 maxActiveAssignments:
                   type: integer
                   minimum: 1
@@ -1241,6 +1328,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/DatabaseUnavailable'
       security:
       - cookieAuth: []
   /teams/{id}:
@@ -1248,6 +1339,17 @@ paths:
       tags:
       - teams
       summary: Edit tim (ADMIN)
+      description: |
+        Mengubah nama, status aktif, dan/atau kapasitas tim. Kapasitas tidak boleh lebih kecil dari
+        jumlah penugasan berstatus AKTIF saat ini; pelanggaran menghasilkan 409 TEAM_AT_CAPACITY.
+        Menonaktifkan tim diperbolehkan meskipun masih memiliki penugasan aktif, dengan arti: tim tidak
+        menerima penugasan baru, penugasan aktif yang sudah ada tetap tercatat dan tetap dapat
+        diselesaikan sesuai workflow, data dan histori tidak dihapus. Modul reports wajib menolak
+        pembuatan penugasan baru ke tim berstatus `isActive=false`. `id` yang tidak valid menghasilkan 400
+        VALIDATION_ERROR; entitas yang tidak ada menghasilkan 404 NOT_FOUND. Setiap mutasi menulis tepat
+        satu AuditLog dalam transaksi yang sama dengan perubahan entitas. Kegagalan tak terduga
+        menghasilkan 500 INTERNAL_ERROR; gangguan database teridentifikasi menghasilkan 503
+        DATABASE_UNAVAILABLE.
       parameters:
       - *id001
       - $ref: '#/components/parameters/CsrfToken'
@@ -1262,6 +1364,7 @@ paths:
                 name:
                   type: string
                   minLength: 1
+                  maxLength: 120
                 isActive:
                   type: boolean
                 maxActiveAssignments:
@@ -1299,6 +1402,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/DatabaseUnavailable'
       security:
       - cookieAuth: []
   /reports:

@@ -14,6 +14,7 @@ import type {
   TeamRecord,
 } from "../src/modules/master/store";
 import type { AuthStore, SessionRecord, UserRecord } from "../src/modules/auth/store";
+import { notImplementedWrites } from "./support/master-fakes";
 
 const LOCATION_A = "11111111-1111-4111-8111-111111111111";
 const LOCATION_B = "22222222-2222-4222-8222-222222222222";
@@ -59,6 +60,7 @@ const teams: TeamRecord[] = [
 ];
 
 const masterStore: MasterStore = {
+  ...notImplementedWrites,
   async listCategories() { return categories; },
   async listLocations({ search, status, page, limit }) {
     const filtered = locations.filter(row =>

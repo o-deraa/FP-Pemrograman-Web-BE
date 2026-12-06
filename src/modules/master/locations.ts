@@ -1,10 +1,38 @@
-import { Router } from "express";
+import { Router, type RequestHandler } from "express";
 import { LOCATION_STATUSES } from "../../constants/domain";
-import { invalidQuery, notFound, ok, okPaged, readFailure } from "./respond";
+import { actorIdOf } from "./actor";
+import {
+  optionalEnum,
+  optionalNullableString,
+  optionalString,
+  parseBody,
+  requireAnyField,
+  requireEnum,
+  requireNumber,
+  requireString,
+} from "./body";
+import {
+  invalidBody,
+  invalidQuery,
+  notFound,
+  ok,
+  okPaged,
+  readFailure,
+  unauthenticated,
+  writeFailure,
+} from "./respond";
 import type { MasterStore } from "./store";
-import { parseEnum, parsePagination, parseSearch, parseUuid, single } from "./validate";
+import { FIELD_LIMITS } from "./limits";
+import { parseEnum, parsePagination, parseSearch, parseUuid, pathParam, single } from "./validate";
 
-export function locationsRouter(store: MasterStore): Router {
+const CREATE_FIELDS = ["code", "name", "latitude", "longitude", "status"] as const;
+const PATCH_FIELDS = ["name", "status", "addressNote"] as const;
+
+/** `Decimal(10,7)` cannot store more than seven decimal places without rounding. */
+const LATITUDE_RULE = { min: -90, max: 90, decimals: 7 };
+const LONGITUDE_RULE = { min: -180, max: 180, decimals: 7 };
+
+export function locationsRouter(store: MasterStore, admin: RequestHandler[]): Router {
   const router = Router();
 
   router.get("/parking-locations", async (req, res) => {
@@ -60,6 +88,113 @@ export function locationsRouter(store: MasterStore): Router {
       ok(res, location);
     } catch (cause) {
       readFailure(res, cause, "Data lokasi belum bisa diakses.");
+    }
+  });
+
+  router.post("/parking-locations", ...admin, async (req, res) => {
+    const actor = actorIdOf(res);
+    if (!actor) {
+      unauthenticated(res);
+      return;
+    }
+
+    const body = parseBody(req.body, CREATE_FIELDS);
+    if (!body.ok) {
+      invalidBody(res, body.message);
+      return;
+    }
+    const code = requireString(body.value, "code", FIELD_LIMITS.locationCode);
+    if (!code.ok) {
+      invalidBody(res, code.message);
+      return;
+    }
+    const name = requireString(body.value, "name", FIELD_LIMITS.locationName);
+    if (!name.ok) {
+      invalidBody(res, name.message);
+      return;
+    }
+    const latitude = requireNumber(body.value, "latitude", LATITUDE_RULE);
+    if (!latitude.ok) {
+      invalidBody(res, latitude.message);
+      return;
+    }
+    const longitude = requireNumber(body.value, "longitude", LONGITUDE_RULE);
+    if (!longitude.ok) {
+      invalidBody(res, longitude.message);
+      return;
+    }
+    const status = requireEnum(body.value, "status", LOCATION_STATUSES);
+    if (!status.ok) {
+      invalidBody(res, status.message);
+      return;
+    }
+
+    try {
+      const created = await store.createLocation(
+        {
+          code: code.value,
+          name: name.value,
+          latitude: latitude.value,
+          longitude: longitude.value,
+          status: status.value,
+        },
+        actor,
+      );
+      res.status(201).json({ data: created });
+    } catch (cause) {
+      writeFailure(res, cause, "Data lokasi belum bisa disimpan.");
+    }
+  });
+
+  router.patch("/parking-locations/:id", ...admin, async (req, res) => {
+    const actor = actorIdOf(res);
+    if (!actor) {
+      unauthenticated(res);
+      return;
+    }
+
+    const id = parseUuid(pathParam(req.params.id), "id");
+    if (!id.ok) {
+      invalidQuery(res, id.message);
+      return;
+    }
+    const body = parseBody(req.body, PATCH_FIELDS);
+    if (!body.ok) {
+      invalidBody(res, body.message);
+      return;
+    }
+    const anyField = requireAnyField(body.value, PATCH_FIELDS);
+    if (!anyField.ok) {
+      invalidBody(res, anyField.message);
+      return;
+    }
+    const name = optionalString(body.value, "name", FIELD_LIMITS.locationName);
+    if (!name.ok) {
+      invalidBody(res, name.message);
+      return;
+    }
+    const status = optionalEnum(body.value, "status", LOCATION_STATUSES);
+    if (!status.ok) {
+      invalidBody(res, status.message);
+      return;
+    }
+    const addressNote = optionalNullableString(body.value, "addressNote", FIELD_LIMITS.locationAddressNote);
+    if (!addressNote.ok) {
+      invalidBody(res, addressNote.message);
+      return;
+    }
+
+    try {
+      ok(
+        res,
+        await store.updateLocation(
+          id.value,
+          { name: name.value, status: status.value, addressNote: addressNote.value },
+          actor,
+        ),
+      );
+    } catch (cause) {
+      writeFailure(res, cause, "Data lokasi belum bisa diperbarui.");
     }
   });
 

@@ -91,6 +91,15 @@ export function parseUuid(value: string | undefined, name: string): Parsed<strin
 }
 
 /**
+ * Normalises a route parameter. Express widens `req.params` to `string | string[]`
+ * when middleware handlers are spread into the route, so anything that is not a plain
+ * string is treated as absent and rejected by the caller.
+ */
+export function pathParam(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined;
+}
+
+/**
  * Free-text search is truncated rather than rejected, matching the pre-P5B behaviour
  * so existing callers keep working. Only structurally invalid input is an error.
  */

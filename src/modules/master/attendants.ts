@@ -1,14 +1,35 @@
-import { Router } from "express";
-import { invalidQuery, notFound, ok, okPaged, readFailure } from "./respond";
+import { Router, type RequestHandler } from "express";
+import { actorIdOf } from "./actor";
+import {
+  optionalBoolean,
+  optionalString,
+  parseBody,
+  requireAnyField,
+  requireString,
+} from "./body";
+import {
+  invalidBody,
+  invalidQuery,
+  notFound,
+  ok,
+  okPaged,
+  readFailure,
+  unauthenticated,
+  writeFailure,
+} from "./respond";
 import type { MasterStore } from "./store";
-import { parseDateTime, parsePagination, parseSearch, parseUuid, single } from "./validate";
+import { FIELD_LIMITS } from "./limits";
+import { parseDateTime, parsePagination, parseSearch, parseUuid, pathParam, single } from "./validate";
 import { SIMULATION_NOTE, verifyAttendant } from "./verification";
+
+const CREATE_FIELDS = ["code", "name"] as const;
+const PATCH_FIELDS = ["name", "isActive"] as const;
 
 /** A placement is active at `at` on the half-open interval [startAt, endAt). */
 const activeAt = (startAt: Date, endAt: Date | null, at: Date) =>
   startAt <= at && (endAt === null || endAt > at);
 
-export function attendantsRouter(store: MasterStore): Router {
+export function attendantsRouter(store: MasterStore, admin: RequestHandler[]): Router {
   const router = Router();
 
   router.get("/attendants", async (req, res) => {
@@ -168,6 +189,77 @@ export function attendantsRouter(store: MasterStore): Router {
       });
     } catch (cause) {
       readFailure(res, cause, "Data verifikasi jukir belum bisa diakses.");
+    }
+  });
+
+  router.post("/attendants", ...admin, async (req, res) => {
+    const actor = actorIdOf(res);
+    if (!actor) {
+      unauthenticated(res);
+      return;
+    }
+
+    const body = parseBody(req.body, CREATE_FIELDS);
+    if (!body.ok) {
+      invalidBody(res, body.message);
+      return;
+    }
+    const code = requireString(body.value, "code", FIELD_LIMITS.attendantCode);
+    if (!code.ok) {
+      invalidBody(res, code.message);
+      return;
+    }
+    const name = requireString(body.value, "name", FIELD_LIMITS.attendantName);
+    if (!name.ok) {
+      invalidBody(res, name.message);
+      return;
+    }
+
+    try {
+      const created = await store.createAttendant({ code: code.value, name: name.value }, actor);
+      res.status(201).json({ data: created });
+    } catch (cause) {
+      writeFailure(res, cause, "Data jukir belum bisa disimpan.");
+    }
+  });
+
+  router.patch("/attendants/:id", ...admin, async (req, res) => {
+    const actor = actorIdOf(res);
+    if (!actor) {
+      unauthenticated(res);
+      return;
+    }
+
+    const id = parseUuid(pathParam(req.params.id), "id");
+    if (!id.ok) {
+      invalidQuery(res, id.message);
+      return;
+    }
+    const body = parseBody(req.body, PATCH_FIELDS);
+    if (!body.ok) {
+      invalidBody(res, body.message);
+      return;
+    }
+    const anyField = requireAnyField(body.value, PATCH_FIELDS);
+    if (!anyField.ok) {
+      invalidBody(res, anyField.message);
+      return;
+    }
+    const name = optionalString(body.value, "name", FIELD_LIMITS.attendantName);
+    if (!name.ok) {
+      invalidBody(res, name.message);
+      return;
+    }
+    const isActive = optionalBoolean(body.value, "isActive");
+    if (!isActive.ok) {
+      invalidBody(res, isActive.message);
+      return;
+    }
+
+    try {
+      ok(res, await store.updateAttendant(id.value, { name: name.value, isActive: isActive.value }, actor));
+    } catch (cause) {
+      writeFailure(res, cause, "Data jukir belum bisa diperbarui.");
     }
   });
 
