@@ -1,6 +1,6 @@
-import { Router } from "express";
+import { Router, type RequestHandler } from "express";
 import type { AuthConfig } from "../auth/routes";
-import { requireRole, requireSession } from "../auth/routes";
+import { requireRole, requireSession, requireSessionCsrf } from "../auth/routes";
 import type { AuthStore } from "../auth/store";
 import { attendantsRouter } from "./attendants";
 import { categoriesRouter } from "./categories";
@@ -17,21 +17,27 @@ export type MasterRouterDeps = {
 };
 
 /**
- * Single mount point for master-data reads, mounted at /api/v1.
+ * Single mount point for master data, mounted at /api/v1.
  *
- * P5B exposes reads only. Every mutation route (POST/PATCH) belongs to P5C and is
- * intentionally absent here.
+ * Reads (P5B) are public except `/teams`, which is admin-only. Every mutation
+ * (P5C-1) requires an active session, a valid CSRF token, and the ADMIN role, in that
+ * order: CSRF is checked before the session so a cross-origin request cannot probe
+ * whether a session exists.
  */
 export function createMasterRouter({ authStore, authConfig, store }: MasterRouterDeps): Router {
   const dataStore = store ?? prismaMasterStore;
   const router = Router();
 
-  router.use(categoriesRouter(dataStore));
-  router.use(locationsRouter(dataStore));
-  router.use(attendantsRouter(dataStore));
-  router.use(
-    teamsRouter(dataStore, requireSession(authStore, authConfig), requireRole("ADMIN", authStore)),
-  );
+  const adminRead: RequestHandler[] = [
+    requireSession(authStore, authConfig),
+    requireRole("ADMIN", authStore),
+  ];
+  const adminWrite: RequestHandler[] = [requireSessionCsrf(authStore, authConfig), ...adminRead];
+
+  router.use(categoriesRouter(dataStore, adminWrite));
+  router.use(locationsRouter(dataStore, adminWrite));
+  router.use(attendantsRouter(dataStore, adminWrite));
+  router.use(teamsRouter(dataStore, adminRead, adminWrite));
 
   return router;
 }

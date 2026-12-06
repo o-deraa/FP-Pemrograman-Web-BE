@@ -91,7 +91,47 @@ export type AttendantQuery = {
 
 export type Page<T> = { rows: T[]; total: number };
 
-export interface MasterStore {
+/** Shape returned by the attendant detail endpoint and by attendant mutations. */
+export type AttendantPublicRecord = {
+  id: string;
+  code: string;
+  name: string;
+  isActive: boolean;
+  sourceType: string;
+  cardStatus: CardStatus | null;
+  currentLocations: LocationSummaryRecord[];
+};
+
+// ------------------------------------------------------------ mutation inputs
+
+export type CategoryCreateInput = { name: string };
+export type CategoryUpdateInput = { name?: string; isActive?: boolean };
+
+export type LocationCreateInput = {
+  code: string;
+  name: string;
+  latitude: number;
+  longitude: number;
+  status: LocationStatus;
+};
+/** `code`, `latitude`, and `longitude` are immutable per the P2 contract. */
+export type LocationUpdateInput = {
+  name?: string;
+  status?: LocationStatus;
+  addressNote?: string | null;
+};
+
+export type AttendantCreateInput = { code: string; name: string };
+export type AttendantUpdateInput = { name?: string; isActive?: boolean };
+
+export type TeamCreateInput = { name: string; maxActiveAssignments: number };
+export type TeamUpdateInput = {
+  name?: string;
+  isActive?: boolean;
+  maxActiveAssignments?: number;
+};
+
+export interface MasterReadStore {
   listCategories(): Promise<CategoryRecord[]>;
   listLocations(query: LocationQuery): Promise<Page<LocationRecord>>;
   findLocation(id: string): Promise<LocationRecord | null>;
@@ -99,3 +139,21 @@ export interface MasterStore {
   findAttendant(id: string): Promise<AttendantDetailRecord | null>;
   listTeams(): Promise<TeamRecord[]>;
 }
+
+export interface MasterWriteStore {
+  /**
+   * Mutations. Each implementation must commit the entity change and exactly one
+   * AuditLog row in the same transaction, and must throw MasterNotFound or
+   * MasterConflict rather than returning a sentinel value.
+   */
+  createCategory(input: CategoryCreateInput, actorId: string): Promise<CategoryRecord>;
+  updateCategory(id: string, input: CategoryUpdateInput, actorId: string): Promise<CategoryRecord>;
+  createLocation(input: LocationCreateInput, actorId: string): Promise<LocationRecord>;
+  updateLocation(id: string, input: LocationUpdateInput, actorId: string): Promise<LocationRecord>;
+  createAttendant(input: AttendantCreateInput, actorId: string): Promise<AttendantPublicRecord>;
+  updateAttendant(id: string, input: AttendantUpdateInput, actorId: string): Promise<AttendantPublicRecord>;
+  createTeam(input: TeamCreateInput, actorId: string): Promise<TeamRecord>;
+  updateTeam(id: string, input: TeamUpdateInput, actorId: string): Promise<TeamRecord>;
+}
+
+export interface MasterStore extends MasterReadStore, MasterWriteStore {}

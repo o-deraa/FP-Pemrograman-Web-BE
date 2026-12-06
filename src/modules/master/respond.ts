@@ -1,6 +1,6 @@
 import type { Response } from "express";
 import { ERROR_CODES } from "../../constants/domain";
-import { classifyFailure } from "./errors";
+import { classifyFailure, isMissingRecord, MasterConflict, MasterNotFound, uniqueViolationTarget } from "./errors";
 
 export const fail = (res: Response, status: number, code: string, message: string) =>
   res.status(status).json({ error: { code, message } });
@@ -34,6 +34,46 @@ export function readFailure(res: Response, cause: unknown, unavailableMessage: s
   }
   internalFailure(res);
 }
+
+/**
+ * Maps a caught write failure to its response.
+ *
+ * Domain errors raised by the store decide 404 and 409 without touching driver
+ * internals. A Prisma unique violation is 409 naming the field; a missing row is 404.
+ * Anything else falls back to the connectivity/internal split, so an unrecognised
+ * failure is never reported as a business conflict.
+ */
+export function writeFailure(res: Response, cause: unknown, unavailableMessage: string): void {
+  if (cause instanceof MasterNotFound) {
+    notFound(res, cause.message);
+    return;
+  }
+  if (cause instanceof MasterConflict) {
+    fail(res, 409, cause.code, cause.message);
+    return;
+  }
+  if (classifyFailure(cause) === "DATABASE_UNAVAILABLE") {
+    storeFailure(res, unavailableMessage);
+    return;
+  }
+  const unique = uniqueViolationTarget(cause);
+  if (unique) {
+    fail(res, 409, ERROR_CODES.CONFLICT, `Nilai sudah digunakan pada field: ${unique}.`);
+    return;
+  }
+  if (isMissingRecord(cause)) {
+    notFound(res, "Data tidak ditemukan.");
+    return;
+  }
+  internalFailure(res);
+}
+
+/** 422 for a body that failed field validation, matching the contract's Validation error. */
+export const invalidBody = (res: Response, message: string) =>
+  fail(res, 422, ERROR_CODES.VALIDATION, message);
+
+export const unauthenticated = (res: Response) =>
+  fail(res, 401, ERROR_CODES.UNAUTHENTICATED, "Sesi tidak valid.");
 
 export const ok = <T>(res: Response, data: T) => res.json({ data });
 

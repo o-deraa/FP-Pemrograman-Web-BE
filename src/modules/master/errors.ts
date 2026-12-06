@@ -89,3 +89,56 @@ export function classifyFailure(cause: unknown): FailureKind {
 
 export const isDatabaseUnavailable = (cause: unknown): boolean =>
   classifyFailure(cause) === "DATABASE_UNAVAILABLE";
+
+// ---------------------------------------------------------------- write errors
+
+/**
+ * Raised by the store when the target row does not exist. Carries no database detail,
+ * so the route can answer 404 without inspecting driver errors.
+ */
+export class MasterNotFound extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "MasterNotFound";
+  }
+}
+
+/**
+ * Raised by the store when a business rule or a unique constraint blocks the write.
+ * `code` is the API error code to return (CONFLICT or a more specific one).
+ */
+export class MasterConflict extends Error {
+  readonly code: string;
+
+  constructor(message: string, code = "CONFLICT") {
+    super(message);
+    this.name = "MasterConflict";
+    this.code = code;
+  }
+}
+
+/**
+ * Returns the conflicting field(s) for a Prisma unique-constraint violation (P2002),
+ * or null when the error is something else.
+ *
+ * Only P2002 is treated as a conflict. Mapping every database failure to 409 would
+ * hide real outages and bugs behind a plausible-looking business error.
+ */
+export function uniqueViolationTarget(cause: unknown): string | null {
+  if (!cause || typeof cause !== "object") return null;
+  const record = cause as Record<string, unknown>;
+  if (record.code !== "P2002") return null;
+  const meta = record.meta;
+  if (meta && typeof meta === "object") {
+    const target = (meta as Record<string, unknown>).target;
+    if (Array.isArray(target)) return target.map(String).join(", ");
+    if (typeof target === "string") return target;
+  }
+  return "field unik";
+}
+
+/** Prisma raises P2025 when an update targets a row that no longer exists. */
+export function isMissingRecord(cause: unknown): boolean {
+  if (!cause || typeof cause !== "object") return false;
+  return (cause as Record<string, unknown>).code === "P2025";
+}
