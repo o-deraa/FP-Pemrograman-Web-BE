@@ -45,16 +45,16 @@ test("findOverlap can exclude the record being shortened", () => {
 });
 
 /**
- * The real concurrency guarantee comes from `SELECT ... FOR UPDATE` on the ParkingAttendant
- * row inside the PostgreSQL transaction, which the in-memory fake cannot reproduce.
+ * Superseded by `tests/master-postgres.test.ts` Test A/B, which exercises the real
+ * `SELECT ... FOR UPDATE` path against an isolated PostgreSQL branch. This placeholder
+ * remains only to keep the original intent visible; it is never concurrency proof.
  *
- * This test is deliberately SKIPPED rather than marked as passing: writing it against the
- * shared Neon development database is not permitted, and an unexecuted test must never be
- * reported as proof that the race is handled.
+ * It is deliberately SKIPPED rather than marked as passing: an unexecuted test must
+ * never be reported as proof that the race is handled.
  */
 test(
-  "two simultaneous placement creates for the same attendant cannot both commit (real PostgreSQL)",
-  { skip: "requires an isolated PostgreSQL test database; no writes permitted on shared Neon development" },
+  "superseded placeholder: two simultaneous placement creates ... (see master-postgres.test.ts)",
+  { skip: "superseded by tests/master-postgres.test.ts Test A/B; isolated PostgreSQL required" },
   async () => {
     // Intended procedure once an isolated database is available:
     //   1. open two connections, both BEGIN;

@@ -24,12 +24,10 @@ const { Client } = pg;
 
 const TEST_URL = process.env.P5C2_TEST_DATABASE_URL?.trim();
 const EXPECTED_BRANCH = process.env.P5C2_TEST_BRANCH_ID?.trim();
-const ENABLED =
-  process.env.P5C2_ALLOW_DB_WRITES === "1" &&
-  Boolean(TEST_URL) &&
-  Boolean(EXPECTED_BRANCH);
+const WRITE_PERMISSION = process.env.P5C2_ALLOW_DB_WRITES?.trim();
+const OPT_IN_REQUESTED = Boolean(TEST_URL || EXPECTED_BRANCH || WRITE_PERMISSION);
 
-if (!ENABLED) {
+if (!OPT_IN_REQUESTED) {
   test(
     "real PostgreSQL integration suite",
     {
@@ -38,6 +36,31 @@ if (!ENABLED) {
     () => {},
   );
 } else {
+  const missing = [
+    !TEST_URL ? "P5C2_TEST_DATABASE_URL" : null,
+    !EXPECTED_BRANCH ? "P5C2_TEST_BRANCH_ID" : null,
+    WRITE_PERMISSION !== "1" ? "P5C2_ALLOW_DB_WRITES=1" : null,
+  ].filter((value): value is string => value !== null);
+
+  if (missing.length > 0) {
+    // A partial opt-in is a configuration error, not a reason to skip. Silently skipping
+    // here would hide a typo or a missing variable when the suite was expected to run.
+    throw new Error(
+      `real PostgreSQL suite configuration is incomplete: ${missing.join(", ")}. ` +
+        "Set all three variables together, or unset all three to skip the opt-in suite.",
+    );
+  }
+
+  let testHost: string;
+  try {
+    testHost = new URL(TEST_URL!).hostname;
+  } catch {
+    throw new Error("P5C2_TEST_DATABASE_URL must be a valid PostgreSQL URL.");
+  }
+  if (testHost.includes("-pooler")) {
+    throw new Error("P5C2_TEST_DATABASE_URL must use the direct Neon endpoint, not the pooler.");
+  }
+
   const prisma = db();
   const prefix = `P5C2_TEST_${randomUUID().replace(/-/g, "").slice(0, 10)}`;
   const tracked = {
