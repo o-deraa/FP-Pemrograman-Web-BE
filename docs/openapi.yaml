@@ -274,6 +274,10 @@ paths:
       tags:
       - master
       summary: Pilihan kategori laporan
+      description: |
+        Sumber dropdown kategori untuk masyarakat dan admin. Entri nonaktif tetap dikembalikan
+        dengan `isActive=false` agar halaman admin dapat menampilkannya; form laporan masyarakat
+        hanya boleh menawarkan entri `isActive=true`, dan pembuatan laporan wajib menolak kategori nonaktif.
       responses:
         '200':
           description: Success
@@ -288,6 +292,10 @@ paths:
                     type: array
                     items:
                       $ref: '#/components/schemas/Category'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/DatabaseUnavailable'
     post:
       tags:
       - master
@@ -419,6 +427,7 @@ paths:
       - name: page
         in: query
         required: false
+        description: Halaman 1-based. Nilai `(page - 1) * limit` tidak boleh melebihi 2147483647; jika melebihi, atau nilainya bukan bilangan bulat positif, permintaan ditolak 400 VALIDATION_ERROR tanpa clamp.
         schema:
           type: integer
           minimum: 1
@@ -453,6 +462,16 @@ paths:
                     properties:
                       pagination:
                         $ref: '#/components/schemas/Pagination'
+        '400':
+          description: Parameter `search`, `status`, `page`, atau `limit` tidak valid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/DatabaseUnavailable'
     post:
       tags:
       - locations
@@ -541,6 +560,22 @@ paths:
                 properties:
                   data:
                     $ref: '#/components/schemas/ParkingLocation'
+        '400':
+          description: Parameter `id` tidak valid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '404':
+          description: Lokasi tidak ditemukan
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/DatabaseUnavailable'
     patch:
       tags:
       - locations
@@ -622,6 +657,7 @@ paths:
       - name: page
         in: query
         required: false
+        description: Halaman 1-based. Nilai `(page - 1) * limit` tidak boleh melebihi 2147483647; jika melebihi, atau nilainya bukan bilangan bulat positif, permintaan ditolak 400 VALIDATION_ERROR tanpa clamp.
         schema:
           type: integer
           minimum: 1
@@ -656,6 +692,16 @@ paths:
                     properties:
                       pagination:
                         $ref: '#/components/schemas/Pagination'
+        '400':
+          description: Parameter `code`, `name`, `locationId`, `page`, atau `limit` tidak valid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/DatabaseUnavailable'
     post:
       tags:
       - attendants
@@ -731,6 +777,22 @@ paths:
                 properties:
                   data:
                     $ref: '#/components/schemas/Attendant'
+        '400':
+          description: Parameter `id` tidak valid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '404':
+          description: Jukir tidak ditemukan
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/DatabaseUnavailable'
     patch:
       tags:
       - attendants
@@ -790,7 +852,14 @@ paths:
       tags:
       - attendants
       summary: Verifikasi administratif KTA+penempatan pada lokasi/waktu
-      description: Tanpa `locationId`, hasil COCOK tidak boleh dikeluarkan; gunakan LOKASI_BELUM_DIPILIH jika KTA aktif. Tidak ditemukan bukan berarti ilegal.
+      description: |
+        Membandingkan data referensi SIMULASI pada waktu yang diminta dan tidak menyimpulkan status hukum seseorang.
+        Tanpa `locationId`, hasil COCOK tidak pernah dikeluarkan; jika KTA aktif hasilnya LOKASI_BELUM_DIPILIH.
+        `locationId` yang tidak ditemukan menghasilkan 404 NOT_FOUND; lokasi yang ada tetapi tidak berstatus RESMI_AKTIF menghasilkan LOKASI_TIDAK_AKTIF.
+        Id jukir berformat valid tetapi tidak ada pada data menghasilkan 200 dengan TIDAK_DITEMUKAN; id berformat tidak valid menghasilkan 400 VALIDATION_ERROR.
+        Urutan evaluasi: TIDAK_DITEMUKAN, profil nonaktif (DATA_TIDAK_MEMADAI), tidak punya KTA (DATA_TIDAK_MEMADAI), KTA tidak aktif (KTA_TIDAK_AKTIF), lokasi belum dipilih (LOKASI_BELUM_DIPILIH), lokasi tidak aktif (LOKASI_TIDAK_AKTIF), penempatan cocok (COCOK), penempatan di lokasi lain (TERDAFTAR_LOKASI_LAIN), tanpa penempatan (DATA_TIDAK_MEMADAI).
+        `validFrom`/`validUntil` adalah tanggal kalender inklusif; penempatan berlaku pada interval [startAt, endAt).
+        Nomor KTA dikembalikan dalam bentuk masked (`cardNumberMasked`).
       parameters:
       - *id001
       - name: locationId
@@ -816,6 +885,22 @@ paths:
                 properties:
                   data:
                     $ref: '#/components/schemas/Verification'
+        '400':
+          description: Parameter `id`, `locationId`, atau `at` tidak valid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '404':
+          description: Lokasi pada `locationId` tidak ditemukan
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/DatabaseUnavailable'
   /attendants/{id}/cards:
     post:
       tags:
@@ -1096,6 +1181,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/DatabaseUnavailable'
       security:
       - cookieAuth: []
     post:
@@ -2238,6 +2327,23 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/ErrorEnvelope'
+    DatabaseUnavailable:
+      description: |
+        503 DATABASE_UNAVAILABLE ketika database tidak dapat dihubungi atau tidak tersedia.
+        Hanya gangguan konektivitas/ketersediaan yang teridentifikasi yang menghasilkan status ini.
+        Respons tidak pernah memuat detail driver, SQL, connection string, atau stack trace.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    InternalError:
+      description: |
+        500 INTERNAL_ERROR untuk kegagalan server yang tidak terduga dan tidak teridentifikasi
+        sebagai gangguan database. Pesan bersifat generik; tidak ada stack trace, SQL, atau detail internal.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
   schemas:
     User:
       type: object
@@ -2352,6 +2458,28 @@ components:
         validUntil:
           type: string
           format: date
+    PublicAttendantCard:
+      type: object
+      description: Representasi publik KTA. Nomor lengkap tidak pernah dikirim pada respons publik; hanya empat karakter terakhir yang terlihat.
+      required:
+      - cardNumberMasked
+      - status
+      - validFrom
+      - validUntil
+      properties:
+        cardNumberMasked:
+          type: string
+          description: Nomor KTA yang dimasking dengan format `****` diikuti empat karakter terakhir. Nomor dengan panjang empat karakter atau kurang seluruhnya dimasking menjadi `****`.
+          examples:
+          - '****0001'
+        status:
+          $ref: '#/components/schemas/CardStatus'
+        validFrom:
+          type: string
+          format: date
+        validUntil:
+          type: string
+          format: date
     AttendantPlacement:
       type: object
       required:
@@ -2397,9 +2525,12 @@ components:
           $ref: '#/components/schemas/SourceType'
         note:
           type: string
+        disclaimer:
+          type: string
+          description: Pengingat bahwa hasil hanya membandingkan data referensi SIMULASI.
         card:
           oneOf:
-          - $ref: '#/components/schemas/AttendantCard'
+          - $ref: '#/components/schemas/PublicAttendantCard'
           - type: 'null'
         placement:
           oneOf:
