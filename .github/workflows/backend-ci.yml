@@ -1,0 +1,56 @@
+name: Backend CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend quality gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      NODE_ENV: test
+      # prisma.config.ts requires a URL to load. These dummy values are never used for a
+      # connection: generate and validate do not touch the database.
+      DIRECT_URL: postgresql://ci:ci@127.0.0.1:5432/ci?schema=public
+      DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/ci?schema=public
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate Prisma Client
+        run: npx prisma generate
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Default test suite
+        run: npm test
+
+      - name: Validate Prisma schema
+        run: npx prisma validate
+
+      # No OpenAPI validator is vendored in package.json. Pin the CI-only CLI so the
+      # contract gate is reproducible without changing runtime dependencies.
+      - name: Lint OpenAPI contract
+        run: npx --yes @redocly/cli@2.87.0 lint docs/openapi.yaml --format=stylish
