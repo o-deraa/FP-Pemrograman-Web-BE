@@ -197,3 +197,39 @@ export function toAdminReportDetail(report: ReportRecord) {
     publicDescription: report.publicDescription,
   };
 }
+
+export function toPublicReportMarker(report: ReportRecord) {
+  return {
+    id: report.id,
+    publicCode: report.publicCode,
+    title: report.title,
+    status: report.status,
+    categoryId: report.categoryId,
+    occurredAt: report.occurredAt.toISOString(),
+    publicationLabel: "DUGAAN_PELANGGARAN" as const,
+    location: {
+      latitude: report.latitude,
+      longitude: report.longitude,
+    },
+  };
+}
+
+export function toAdminReportMarker(report: ReportRecord) {
+  const activeAssignment = (report.teamAssignments ?? []).find((a) => a.status === "AKTIF");
+  return {
+    id: report.id,
+    publicCode: report.publicCode,
+    title: report.title,
+    status: report.status,
+    categoryId: report.categoryId,
+    occurredAt: report.occurredAt.toISOString(),
+    location: {
+      latitude: report.latitude,
+      longitude: report.longitude,
+    },
+    createdAt: report.createdAt.toISOString(),
+    publishLocation: report.publishLocation,
+    locationApproved: report.publicLocationApprovedAt !== null,
+    teamId: activeAssignment ? activeAssignment.teamId : null,
+  };
+}

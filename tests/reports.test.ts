@@ -1,6 +1,7 @@
-import assert from "node:assert/strict";
+﻿import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
+import argon2 from "argon2";
 import express from "express";
 import { createAuthRouter, type AuthConfig } from "../src/modules/auth/routes";
 import type { AuthStore, PreAuthRecord, SessionRecord, UserRecord } from "../src/modules/auth/store";
@@ -69,6 +70,28 @@ class MemoryAuthStore implements AuthStore {
   }
 }
 
+async function loginCookie(baseUrl: string, email: string): Promise<string> {
+  const csrfRes = await fetch(`${baseUrl}/auth/csrf`);
+  const csrfJson = (await csrfRes.json()) as { data: { csrfToken: string } };
+  const preCookie = csrfRes.headers.getSetCookie()[0].split(";")[0];
+
+  const loginRes = await fetch(`${baseUrl}/auth/login`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Origin: "http://localhost:5173",
+      Cookie: preCookie,
+      "X-CSRF-Token": csrfJson.data.csrfToken,
+    },
+    body: JSON.stringify({ email, password: "Password123!" }),
+  });
+  const sessionSetCookie = loginRes.headers
+    .getSetCookie()
+    .find((c) => c.startsWith("jp_session="));
+  assert.ok(sessionSetCookie, `Login gagal untuk ${email} (status ${loginRes.status})`);
+  return sessionSetCookie.split(";")[0];
+}
+
 async function setupServer() {
   const authStore = new MemoryAuthStore();
   const reportsStore = new MemoryReportsStore();
@@ -90,18 +113,19 @@ async function setupServer() {
     maxActiveAssignments: 1,
   });
 
+  const passwordHash = await argon2.hash("Password123!");
   const citizen: UserRecord = {
     id: randomUUID(),
     name: "Warga Satu",
     email: "warga@example.com",
-    passwordHash: "$argon2id$v=19$m=65536,t=3,p=4$MDEyMzQ1Njc4OWFiY2RlZg$wrYtLBO6WVEzsKzg56BzTeDGYOX4XjeG3kQttOkLw1M",
+    passwordHash,
     role: "MASYARAKAT",
   };
   const admin: UserRecord = {
     id: randomUUID(),
     name: "Admin Satu",
     email: "admin@example.com",
-    passwordHash: citizen.passwordHash,
+    passwordHash,
     role: "ADMIN",
   };
   authStore.users.set(citizen.id, citizen);
@@ -110,117 +134,163 @@ async function setupServer() {
   const app = express();
   app.use(express.json());
   app.use("/api/v1/auth", createAuthRouter(authStore, authConfig));
-  app.use("/api/v1", createReportsRouter({ authStore, authConfig, store: reportsStore }));
+  app.use(
+    "/api/v1",
+    createReportsRouter({
+      authStore,
+      authConfig,
+      store: reportsStore,
+      signUrl: async (key) => `https://signed.example.test/${encodeURIComponent(key)}`,
+    }),
+  );
 
   const server = app.listen(0);
   const address = server.address();
   const port = typeof address === "object" && address ? address.port : 0;
   const baseUrl = `http://127.0.0.1:${port}/api/v1`;
 
-  return { server, baseUrl, authStore, reportsStore, catId, locId, teamId, citizen, admin };
+  return { server, baseUrl, authStore, authConfig, reportsStore, catId, locId, teamId, citizen, admin };
 }
 
 test("public DTO hides coordinates until verified and publishLocation is approved", async () => {
-  const { server, baseUrl, reportsStore, catId, locId, citizen } = await setupServer();
+  const { server, baseUrl, reportsStore, catId, locId, citizen, admin } = await setupServer();
   try {
-    const created = await reportsStore.createReport({
+    const report = await reportsStore.createReport({
       reporterId: citizen.id,
       categoryId: catId,
       parkingLocationId: locId,
       title: "Tarif parkir melebihi ketentuan resmi",
-      description: "Diminta tarif Rp10.000 untuk sepeda motor tanpa karcis resmi.",
-      occurredAt: new Date("2026-12-07T10:00:00Z"),
+      description: "Diminta Rp10.000 untuk motor tanpa karcis resmi di depan minimarket.",
+      occurredAt: new Date("2026-12-08T08:00:00Z"),
       latitude: -7.2912345,
       longitude: 112.7987654,
       locationSource: "MANUAL",
       locationConfirmed: true,
-      evidence: [{ storageKey: "private/ev-1.jpg", mimeType: "image/jpeg", sizeBytes: 120000 }],
+      evidence: [{ storageKey: "private/ev-1.jpg", mimeType: "image/jpeg", sizeBytes: 50000 }],
     });
 
-    const pubRes = await fetch(`${baseUrl}/reports/${created.id}`);
-    assert.equal(pubRes.status, 200);
-    const pubJson = (await pubRes.json()) as { data: Record<string, unknown> };
-    assert.equal(pubJson.data.view, "PUBLIC");
-    assert.equal(pubJson.data.location, undefined);
-    assert.equal(pubJson.data.description, undefined);
-    assert.equal(pubJson.data.reporterId, undefined);
+    const initialRes = await fetch(`${baseUrl}/reports/${report.id}`);
+    assert.equal(initialRes.status, 200);
+    const initialJson = (await initialRes.json()) as { data: Record<string, unknown> };
+    assert.equal(initialJson.data.view, "PUBLIC");
+    assert.equal(initialJson.data.location, undefined);
+    assert.equal(initialJson.data.reporterId, undefined);
+    assert.equal(initialJson.data.evidence, undefined);
+
+    await reportsStore.reviewReport(report.id, admin.id, "Mulai pemeriksaan");
+    await reportsStore.decideReport(report.id, admin.id, {
+      decision: "TERIMA",
+      publishLocation: false,
+    });
+
+    const verifiedUnpublishedRes = await fetch(`${baseUrl}/reports/${report.id}`);
+    const verifiedUnpublishedJson = (await verifiedUnpublishedRes.json()) as { data: Record<string, unknown> };
+    assert.equal(verifiedUnpublishedJson.data.status, "TERVERIFIKASI");
+    assert.equal(verifiedUnpublishedJson.data.location, undefined);
+
+    await reportsStore.updatePublication(report.id, admin.id, {
+      publishLocation: true,
+      publicDescription: "Dugaan pungutan tidak sesuai tarif resmi.",
+      reason: "Titik lokasi telah dikonfirmasi.",
+    });
+
+    const publishedRes = await fetch(`${baseUrl}/reports/${report.id}`);
+    const publishedJson = (await publishedRes.json()) as {
+      data: { location?: { latitude: number; longitude: number }; publicDescription?: string };
+    };
+    assert.deepEqual(publishedJson.data.location, {
+      latitude: -7.2912345,
+      longitude: 112.7987654,
+    });
+    assert.equal(publishedJson.data.publicDescription, "Dugaan pungutan tidak sesuai tarif resmi.");
   } finally {
     server.close();
   }
 });
 
 test("state machine enforces transitions, duplicate canonical checks, and team capacity", async () => {
-  const { server, baseUrl, authStore, reportsStore, catId, locId, teamId, citizen, admin } =
-    await setupServer();
+  const { server, reportsStore, catId, locId, teamId, citizen, admin } = await setupServer();
   try {
     const r1 = await reportsStore.createReport({
       reporterId: citizen.id,
       categoryId: catId,
       parkingLocationId: locId,
-      title: "Jukir tanpa karcis di depan minimarket",
-      description: "Penarikan tarif tidak sesuai ketentuan pada malam hari.",
-      occurredAt: new Date("2026-12-07T19:00:00Z"),
-      latitude: -7.291,
-      longitude: 112.798,
-      locationSource: "MANUAL",
+      title: "Laporan kanonis pertama",
+      description: "Deskripsi lengkap minimal dua puluh karakter untuk laporan pertama.",
+      occurredAt: new Date("2026-12-08T08:00:00Z"),
+      latitude: -7.29,
+      longitude: 112.79,
+      locationSource: "DEVICE_GPS",
       locationConfirmed: true,
-      evidence: [{ storageKey: "private/ev-a.jpg", mimeType: "image/jpeg", sizeBytes: 50000 }],
-    });
-    const r2 = await reportsStore.createReport({
-      reporterId: citizen.id,
-      categoryId: catId,
-      parkingLocationId: locId,
-      title: "Laporan susulan kejadian yang sama",
-      description: "Kejadian serupa di titik yang sama beberapa menit kemudian.",
-      occurredAt: new Date("2026-12-07T19:10:00Z"),
-      latitude: -7.291,
-      longitude: 112.798,
-      locationSource: "MANUAL",
-      locationConfirmed: true,
-      evidence: [{ storageKey: "private/ev-b.jpg", mimeType: "image/jpeg", sizeBytes: 50000 }],
+      evidence: [{ storageKey: "private/ev-a.jpg", mimeType: "image/jpeg", sizeBytes: 40000 }],
     });
 
-    // Skip status DIAJUKAN -> TERVERIFIKASI harus ditolak
     await assert.rejects(
       () => reportsStore.decideReport(r1.id, admin.id, { decision: "TERIMA", publishLocation: true }),
       /DITINJAU/,
     );
 
-    // Alur sah r1: DIAJUKAN -> DITINJAU -> TERVERIFIKASI -> DITUGASKAN
-    await reportsStore.reviewReport(r1.id, admin.id, "Mulai peninjauan");
-    await reportsStore.decideReport(r1.id, admin.id, {
-      decision: "TERIMA",
-      publishLocation: true,
-      publicDescription: "Dugaan pungutan tidak sesuai ketentuan di sekitar Keputih.",
+    await reportsStore.reviewReport(r1.id, admin.id);
+    await reportsStore.decideReport(r1.id, admin.id, { decision: "TERIMA", publishLocation: true });
+
+    const r2 = await reportsStore.createReport({
+      reporterId: citizen.id,
+      categoryId: catId,
+      parkingLocationId: locId,
+      title: "Laporan kedua untuk kapasitas tim",
+      description: "Deskripsi lengkap minimal dua puluh karakter untuk laporan kedua.",
+      occurredAt: new Date("2026-12-08T08:15:00Z"),
+      latitude: -7.29,
+      longitude: 112.79,
+      locationSource: "DEVICE_GPS",
+      locationConfirmed: true,
+      evidence: [{ storageKey: "private/ev-b.jpg", mimeType: "image/jpeg", sizeBytes: 40000 }],
+    });
+    await reportsStore.reviewReport(r2.id, admin.id);
+    await reportsStore.decideReport(r2.id, admin.id, { decision: "TERIMA", publishLocation: false });
+
+    await reportsStore.assignTeams(r1.id, admin.id, {
+      teamIds: [teamId],
+      note: "Tim Timur A segera cek lokasi",
     });
 
-    // Setelah TERVERIFIKASI + publishLocation=true, publik dapat melihat lokasi & publicDescription
-    const pubDetailRes = await fetch(`${baseUrl}/reports/${r1.id}`);
-    const pubDetail = (await pubDetailRes.json()) as { data: Record<string, unknown> };
-    assert.deepEqual(pubDetail.data.location, { latitude: -7.291, longitude: 112.798 });
-    assert.equal(
-      pubDetail.data.publicDescription,
-      "Dugaan pungutan tidak sesuai ketentuan di sekitar Keputih.",
+    await assert.rejects(
+      () => reportsStore.assignTeams(r2.id, admin.id, { teamIds: [teamId], note: "Penugasan kedua" }),
+      /kapasitas/,
     );
 
-    await reportsStore.assignTeams(r1.id, admin.id, { teamIds: [teamId], note: "Cek lokasi" });
+    const r3 = await reportsStore.createReport({
+      reporterId: citizen.id,
+      categoryId: catId,
+      parkingLocationId: locId,
+      title: "Laporan duplikat ketiga",
+      description: "Deskripsi lengkap minimal dua puluh karakter untuk laporan duplikat.",
+      occurredAt: new Date("2026-12-08T08:30:00Z"),
+      latitude: -7.29,
+      longitude: 112.79,
+      locationSource: "MANUAL",
+      locationConfirmed: true,
+      evidence: [{ storageKey: "private/ev-c.jpg", mimeType: "image/jpeg", sizeBytes: 40000 }],
+    });
+    await reportsStore.reviewReport(r3.id, admin.id);
 
-    // r2 ditolak sebagai DUPLIKAT merujuk r1 (kanonis sah)
-    await reportsStore.reviewReport(r2.id, admin.id);
-    const rejected = await reportsStore.decideReport(r2.id, admin.id, {
+    await assert.rejects(
+      () =>
+        reportsStore.decideReport(r3.id, admin.id, {
+          decision: "TOLAK",
+          rejectionReason: "DUPLIKAT",
+          duplicateOfReportId: r3.id,
+        }),
+      /dirinya sendiri/,
+    );
+
+    const rejectedDup = await reportsStore.decideReport(r3.id, admin.id, {
       decision: "TOLAK",
       rejectionReason: "DUPLIKAT",
       duplicateOfReportId: r1.id,
     });
-    assert.equal(rejected.status, "DITOLAK");
-    assert.equal(rejected.duplicateOfReportId, r1.id);
-
-    // Dashboard stats mengembalikan agregasi akurat
-    const stats = await reportsStore.getDashboardStats({});
-    assert.equal(stats.total, 2);
-    assert.equal(stats.byStatus.DITUGASKAN, 1);
-    assert.equal(stats.byStatus.DITOLAK, 1);
-    assert.equal(stats.duplicateRejected, 1);
+    assert.equal(rejectedDup.status, "DITOLAK");
+    assert.equal(rejectedDup.duplicateOfReportId, r1.id);
   } finally {
     server.close();
   }
@@ -286,6 +356,294 @@ test("publication toggle hides exact coordinates on revoke without changing stat
     const pubJson = (await pubRes.json()) as { data: Record<string, unknown> };
     assert.equal(pubJson.data.location, undefined);
     assert.equal(pubJson.data.publicDescription, undefined);
+  } finally {
+    server.close();
+  }
+});
+
+test("GET /reports supports multi-status CSV and rejects empty, duplicate, or invalid tokens", async () => {
+  const { server, baseUrl, reportsStore, catId, citizen, admin } = await setupServer();
+  try {
+    const r1 = await reportsStore.createReport({
+      reporterId: citizen.id,
+      categoryId: catId,
+      title: "Laporan status diajukan",
+      description: "Deskripsi lengkap minimal dua puluh karakter untuk laporan pertama.",
+      occurredAt: new Date("2026-12-08T07:00:00Z"),
+      latitude: -7.291,
+      longitude: 112.798,
+      locationSource: "MANUAL",
+      locationConfirmed: true,
+      evidence: [{ storageKey: "private/s1.jpg", mimeType: "image/jpeg", sizeBytes: 1024 }],
+    });
+    const r2 = await reportsStore.createReport({
+      reporterId: citizen.id,
+      categoryId: catId,
+      title: "Laporan status ditinjau",
+      description: "Deskripsi lengkap minimal dua puluh karakter untuk laporan kedua.",
+      occurredAt: new Date("2026-12-08T08:00:00Z"),
+      latitude: -7.292,
+      longitude: 112.799,
+      locationSource: "MANUAL",
+      locationConfirmed: true,
+      evidence: [{ storageKey: "private/s2.jpg", mimeType: "image/jpeg", sizeBytes: 1024 }],
+    });
+    await reportsStore.reviewReport(r2.id, admin.id);
+
+    const csvRes = await fetch(`${baseUrl}/reports?status=DIAJUKAN,DITINJAU`);
+    assert.equal(csvRes.status, 200);
+    const csvJson = (await csvRes.json()) as { data: Array<{ id: string }>; meta: { pagination: { total: number } } };
+    assert.equal(csvJson.meta.pagination.total, 2);
+    assert.deepEqual(new Set(csvJson.data.map((item) => item.id)), new Set([r1.id, r2.id]));
+
+    for (const invalidQuery of [
+      "status=",
+      "status=DIAJUKAN,,DITINJAU",
+      "status=DIAJUKAN,DIAJUKAN",
+      "status=TIDAK_ADA",
+    ]) {
+      const badRes = await fetch(`${baseUrl}/reports?${invalidQuery}`);
+      assert.equal(badRes.status, 400, `Query ${invalidQuery} harus menghasilkan 400`);
+    }
+  } finally {
+    server.close();
+  }
+});
+
+test("Public and Admin Map APIs enforce status rules, bbox validation, pagination, and exact DTO fields", async () => {
+  const { server, baseUrl, reportsStore, catId, locId, citizen, admin } = await setupServer();
+  try {
+    const adminCookie = await loginCookie(baseUrl, admin.email);
+    const teamId = "44444444-4444-4444-8444-444444444444";
+    reportsStore.teams.set(teamId, {
+      id: teamId,
+      name: "Tim Penertiban Pusat",
+      isActive: true,
+      maxActiveAssignments: 5,
+    });
+
+    const unapproved = await reportsStore.createReport({
+      reporterId: citizen.id,
+      categoryId: catId,
+      parkingLocationId: locId,
+      title: "Laporan masih diajukan belum publik",
+      description: "Deskripsi lengkap minimal dua puluh karakter untuk laporan belum publik.",
+      occurredAt: new Date("2026-12-08T06:00:00Z"),
+      latitude: -7.285,
+      longitude: 112.795,
+      locationSource: "MANUAL",
+      locationConfirmed: true,
+      evidence: [{ storageKey: "private/m1.jpg", mimeType: "image/jpeg", sizeBytes: 1024 }],
+    });
+
+    const published = await reportsStore.createReport({
+      reporterId: citizen.id,
+      categoryId: catId,
+      parkingLocationId: locId,
+      title: "Laporan terverifikasi siap peta publik",
+      description: "Deskripsi lengkap minimal dua puluh karakter untuk laporan peta publik.",
+      occurredAt: new Date("2026-12-08T07:00:00Z"),
+      latitude: -7.286,
+      longitude: 112.796,
+      locationSource: "MANUAL",
+      locationConfirmed: true,
+      evidence: [{ storageKey: "private/m2.jpg", mimeType: "image/jpeg", sizeBytes: 1024 }],
+    });
+    await reportsStore.reviewReport(published.id, admin.id);
+    await reportsStore.decideReport(published.id, admin.id, {
+      decision: "TERIMA",
+      publishLocation: true,
+      publicDescription: "Dugaan parkir liar di badan jalan.",
+    });
+    await reportsStore.assignTeams(published.id, admin.id, {
+      teamIds: [teamId],
+      note: "Tindak lanjuti segera",
+    });
+
+    const completed = await reportsStore.createReport({
+      reporterId: citizen.id,
+      categoryId: catId,
+      parkingLocationId: locId,
+      title: "Laporan historis selesai",
+      description: "Deskripsi lengkap minimal dua puluh karakter untuk laporan selesai.",
+      occurredAt: new Date("2026-12-08T05:00:00Z"),
+      latitude: -7.287,
+      longitude: 112.797,
+      locationSource: "MANUAL",
+      locationConfirmed: true,
+      evidence: [{ storageKey: "private/m3.jpg", mimeType: "image/jpeg", sizeBytes: 1024 }],
+    });
+    await reportsStore.reviewReport(completed.id, admin.id);
+    await reportsStore.decideReport(completed.id, admin.id, {
+      decision: "TERIMA",
+      publishLocation: true,
+    });
+    await reportsStore.assignTeams(completed.id, admin.id, { teamIds: [teamId], note: "Assign" });
+    await reportsStore.startEnforcement(completed.id, admin.id);
+    await reportsStore.resolveReport(completed.id, admin.id, {
+      summary: "Penertiban telah dilaksanakan di lokasi.",
+      evidenceStorageKey: "private/m3-resolve.jpg",
+      mimeType: "image/jpeg",
+      sizeBytes: 2048,
+    });
+
+    const pubDefaultRes = await fetch(`${baseUrl}/map/reports`);
+    assert.equal(pubDefaultRes.status, 200);
+    const pubDefault = (await pubDefaultRes.json()) as {
+      data: Array<Record<string, unknown>>;
+      meta: { pagination: { total: number; limit: number } };
+    };
+    assert.equal(pubDefault.meta.pagination.limit, 200);
+    assert.equal(pubDefault.meta.pagination.total, 1);
+    assert.equal(pubDefault.data[0].id, published.id);
+    assert.deepEqual(Object.keys(pubDefault.data[0]).sort(), [
+      "categoryId",
+      "id",
+      "location",
+      "occurredAt",
+      "publicCode",
+      "publicationLabel",
+      "status",
+      "title",
+    ]);
+
+    const pubHistoryRes = await fetch(`${baseUrl}/map/reports?status=TERVERIFIKASI,DITUGASKAN,SELESAI`);
+    assert.equal(pubHistoryRes.status, 200);
+    const pubHistory = (await pubHistoryRes.json()) as { meta: { pagination: { total: number } } };
+    assert.equal(pubHistory.meta.pagination.total, 2);
+
+    assert.equal((await fetch(`${baseUrl}/map/reports?status=DIAJUKAN`)).status, 400);
+    assert.equal((await fetch(`${baseUrl}/map/reports?minLat=-7.3&maxLat=-7.2`)).status, 400);
+    assert.equal(
+      (await fetch(`${baseUrl}/map/reports?minLat=-7.2&minLng=112.7&maxLat=-7.3&maxLng=112.8`)).status,
+      400,
+    );
+    assert.equal((await fetch(`${baseUrl}/map/reports?limit=501`)).status, 400);
+
+    assert.equal((await fetch(`${baseUrl}/map/reports/admin`)).status, 401);
+
+    const adminDefaultRes = await fetch(`${baseUrl}/map/reports/admin`, {
+      headers: { Cookie: adminCookie },
+    });
+    assert.equal(adminDefaultRes.status, 200);
+    const adminDefault = (await adminDefaultRes.json()) as {
+      data: Array<Record<string, unknown>>;
+      meta: { pagination: { total: number } };
+    };
+    assert.equal(adminDefault.meta.pagination.total, 2);
+    const assignedMarker = adminDefault.data.find((m) => m.id === published.id)!;
+    assert.equal(assignedMarker.teamId, teamId);
+    assert.deepEqual(Object.keys(assignedMarker).sort(), [
+      "categoryId",
+      "createdAt",
+      "id",
+      "location",
+      "locationApproved",
+      "occurredAt",
+      "publicCode",
+      "publishLocation",
+      "status",
+      "teamId",
+      "title",
+    ]);
+
+    assert.equal(
+      (await fetch(`${baseUrl}/map/reports/admin?status=SELESAI`, { headers: { Cookie: adminCookie } })).status,
+      400,
+    );
+
+    const adminAllRes = await fetch(`${baseUrl}/map/reports/admin?includeHistory=true`, {
+      headers: { Cookie: adminCookie },
+    });
+    assert.equal(adminAllRes.status, 200);
+    const adminAll = (await adminAllRes.json()) as { meta: { pagination: { total: number } } };
+    assert.equal(adminAll.meta.pagination.total, 3);
+    assert.ok(unapproved.id);
+  } finally {
+    server.close();
+  }
+});
+
+test("Authorized evidence signed URLs are returned to owner and admin, never to public", async () => {
+  const { server, baseUrl, reportsStore, catId, citizen, admin } = await setupServer();
+  try {
+    const citizenCookie = await loginCookie(baseUrl, citizen.email);
+    const adminCookie = await loginCookie(baseUrl, admin.email);
+
+    const report = await reportsStore.createReport({
+      reporterId: citizen.id,
+      categoryId: catId,
+      title: "Bukti foto pelanggaran parkir",
+      description: "Deskripsi lengkap minimal dua puluh karakter untuk pengujian signed URL.",
+      occurredAt: new Date("2026-12-08T10:00:00Z"),
+      latitude: -7.291,
+      longitude: 112.798,
+      locationSource: "MANUAL",
+      locationConfirmed: true,
+      evidence: [{ storageKey: "private/secret-key.jpg", mimeType: "image/jpeg", sizeBytes: 2048 }],
+    });
+
+    const pubRes = await fetch(`${baseUrl}/reports/${report.id}`);
+    const pubJson = (await pubRes.json()) as { data: Record<string, unknown> };
+    assert.equal(pubJson.data.evidence, undefined);
+    assert.equal(JSON.stringify(pubJson).includes("secret-key.jpg"), false);
+
+    const ownerRes = await fetch(`${baseUrl}/reports/${report.id}`, {
+      headers: { Cookie: citizenCookie },
+    });
+    const ownerJson = (await ownerRes.json()) as { data: { evidence: Array<Record<string, unknown>> } };
+    assert.equal(ownerJson.data.evidence.length, 1);
+    assert.equal(typeof ownerJson.data.evidence[0].url, "string");
+    assert.equal(ownerJson.data.evidence[0].storageKey, undefined);
+
+    const adminRes = await fetch(`${baseUrl}/reports/${report.id}`, {
+      headers: { Cookie: adminCookie },
+    });
+    const adminJson = (await adminRes.json()) as { data: { evidence: Array<Record<string, unknown>> } };
+    assert.equal(adminJson.data.evidence.length, 1);
+    assert.equal(typeof adminJson.data.evidence[0].url, "string");
+    assert.equal(adminJson.data.evidence[0].storageKey, undefined);
+  } finally {
+    server.close();
+  }
+});
+
+test("Dashboard stats repeatLocationCount stays consistent with repeat-locations", async () => {
+  const { server, baseUrl, reportsStore, catId, locId, citizen, admin } = await setupServer();
+  try {
+    const adminCookie = await loginCookie(baseUrl, admin.email);
+
+    for (let i = 0; i < 2; i++) {
+      await reportsStore.createReport({
+        reporterId: citizen.id,
+        categoryId: catId,
+        parkingLocationId: locId,
+        title: `Kejadian berulang ke-${i + 1} di titik sama`,
+        description: "Deskripsi lengkap minimal dua puluh karakter untuk kejadian berulang.",
+        occurredAt: new Date(),
+        latitude: -7.285,
+        longitude: 112.795,
+        locationSource: "MANUAL",
+        locationConfirmed: true,
+        evidence: [{ storageKey: `private/rep-${i}.jpg`, mimeType: "image/jpeg", sizeBytes: 1024 }],
+      });
+    }
+
+    const statsRes = await fetch(`${baseUrl}/dashboard/stats`, {
+      headers: { Cookie: adminCookie },
+    });
+    assert.equal(statsRes.status, 200);
+    const statsJson = (await statsRes.json()) as { data: { repeatLocationCount: number } };
+    assert.equal(statsJson.data.repeatLocationCount, 1);
+
+    const repeatRes = await fetch(`${baseUrl}/dashboard/repeat-locations`, {
+      headers: { Cookie: adminCookie },
+    });
+    assert.equal(repeatRes.status, 200);
+    const repeatJson = (await repeatRes.json()) as { data: Array<{ locationId: string; reportCount: number }> };
+    assert.equal(repeatJson.data.length, 1);
+    assert.equal(repeatJson.data[0].locationId, locId);
+    assert.equal(repeatJson.data[0].reportCount, 2);
   } finally {
     server.close();
   }

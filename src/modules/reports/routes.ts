@@ -8,12 +8,15 @@ import { actorIdOf } from "../master/actor";
 import { parseUuid, pathParam, single } from "../master/validate";
 import {
   toAdminReportDetail,
+  toAdminReportMarker,
   toOwnerReportDetail,
   toOwnerReportSummary,
   toPrivateStatusLog,
   toPublicReportDetail,
+  toPublicReportMarker,
   toPublicReportSummary,
   toPublicStatusLog,
+  type ReportRecord,
 } from "./dto";
 import {
   forbidden,
@@ -30,17 +33,20 @@ import {
   MAX_TOTAL_REPORT_BYTES,
   compensateDeleteObjects,
   parseMultipartImages,
+  signPrivateEvidenceUrl,
   stripExifAndNormalize,
   uploadPrivateEvidence,
 } from "./evidence";
 import type { ReportsStore, ViewerContext } from "./store";
 import {
+  parseAdminMapQuery,
   parseAssignBody,
   parseCreateReportFields,
   parseDashboardStatsQuery,
   parseDecisionBody,
   parseOptionalNoteBody,
   parsePatchOwnerReport,
+  parsePublicMapQuery,
   parsePublicationBody,
   parseReportListQuery,
 } from "./validate";
@@ -83,10 +89,30 @@ async function resolveOptionalViewer(
   }
 }
 
+export type EvidenceUrlSigner = (storageKey: string) => Promise<string>;
+
+async function attachEvidenceSignedUrls(
+  report: ReportRecord,
+  signUrl: EvidenceUrlSigner,
+): Promise<ReportRecord> {
+  if (!report.evidence || report.evidence.length === 0) return report;
+  const signedEvidence = await Promise.all(
+    report.evidence.map(async (item) => ({
+      ...item,
+      signedUrl: item.signedUrl ?? (await signUrl(item.storageKey)),
+    })),
+  );
+  return {
+    ...report,
+    evidence: signedEvidence,
+  };
+}
+
 export function reportsRouter(
   store: ReportsStore,
   authStore: AuthStore,
   authConfig: AuthConfig,
+  signUrl: EvidenceUrlSigner = signPrivateEvidenceUrl,
 ): Router {
   const router = Router();
 
@@ -105,7 +131,63 @@ export function reportsRouter(
     ...adminRead,
   ];
 
-  // GET /reports — public sanitized, or owner summary when mine=true
+  // GET /map/reports - Marker peta monitoring publik (tanpa sesi)
+  router.get("/map/reports", (req, res) => {
+    void (async () => {
+      const parsed = parsePublicMapQuery(req.query as Record<string, unknown>);
+      if (!parsed.ok) {
+        invalidQuery(res, parsed.message);
+        return;
+      }
+
+      try {
+        const { items, total } = await store.listPublicMapReports(parsed.value);
+        res.json({
+          data: items.map(toPublicReportMarker),
+          meta: {
+            pagination: {
+              page: parsed.value.page,
+              limit: parsed.value.limit,
+              total,
+              totalPages: Math.ceil(total / parsed.value.limit),
+            },
+          },
+        });
+      } catch (cause) {
+        readFailure(res, cause, "Gagal memuat marker peta publik.");
+      }
+    })();
+  });
+
+  // GET /map/reports/admin - Marker peta monitoring ADMIN
+  router.get("/map/reports/admin", ...adminRead, (req, res) => {
+    void (async () => {
+      const parsed = parseAdminMapQuery(req.query as Record<string, unknown>);
+      if (!parsed.ok) {
+        invalidQuery(res, parsed.message);
+        return;
+      }
+
+      try {
+        const { items, total } = await store.listAdminMapReports(parsed.value);
+        res.json({
+          data: items.map(toAdminReportMarker),
+          meta: {
+            pagination: {
+              page: parsed.value.page,
+              limit: parsed.value.limit,
+              total,
+              totalPages: Math.ceil(total / parsed.value.limit),
+            },
+          },
+        });
+      } catch (cause) {
+        readFailure(res, cause, "Gagal memuat marker peta admin.");
+      }
+    })();
+  });
+
+  // GET /reports - Daftar laporan tersanitasi publik, atau ringkasan pelapor saat mine=true
   router.get("/reports", (req, res) => {
     void (async () => {
       const parsed = parseReportListQuery(req.query as Record<string, unknown>);
@@ -156,7 +238,7 @@ export function reportsRouter(
     })();
   });
 
-  // POST /reports — Buat laporan baru (MASYARAKAT) + 1..3 foto bukti privat
+  // POST /reports - Buat laporan baru (MASYARAKAT) + 1..3 foto bukti privat
   router.post("/reports", ...citizenWrite, (req, res) => {
     void (async () => {
       const actorId = actorIdOf(res);
@@ -197,8 +279,9 @@ export function reportsRouter(
           reporterId: actorId,
           evidence: evidenceRecords,
         });
+        const withSignedUrls = await attachEvidenceSignedUrls(created, signUrl);
 
-        res.status(201).json({ data: toOwnerReportDetail(created) });
+        res.status(201).json({ data: toOwnerReportDetail(withSignedUrls) });
       } catch (cause) {
         await compensateDeleteObjects(uploadedKeys);
         writeFailure(res, cause, "Gagal membuat laporan baru.");
@@ -229,7 +312,7 @@ export function reportsRouter(
     })();
   });
 
-  // GET /reports/:id — PUBLIC, OWNER, or ADMIN view
+  // GET /reports/:id - Detail laporan sesuai hak akses (PUBLIC, OWNER, atau ADMIN)
   router.get("/reports/:id", (req, res) => {
     void (async () => {
       const id = parseUuid(pathParam(req.params.id), "id");
@@ -254,11 +337,13 @@ export function reportsRouter(
         }
 
         if (viewer?.role === "ADMIN") {
-          res.json({ data: toAdminReportDetail(report) });
+          const withSignedUrls = await attachEvidenceSignedUrls(report, signUrl);
+          res.json({ data: toAdminReportDetail(withSignedUrls) });
           return;
         }
         if (viewer && report.reporterId === viewer.userId) {
-          res.json({ data: toOwnerReportDetail(report) });
+          const withSignedUrls = await attachEvidenceSignedUrls(report, signUrl);
+          res.json({ data: toOwnerReportDetail(withSignedUrls) });
           return;
         }
         res.json({ data: toPublicReportDetail(report) });
@@ -268,7 +353,7 @@ export function reportsRouter(
     })();
   });
 
-  // GET /reports/:id/logs — PUBLIC or PRIVATE timeline
+  // GET /reports/:id/logs - Riwayat status PUBLIC atau PRIVATE
   router.get("/reports/:id/logs", (req, res) => {
     void (async () => {
       const id = parseUuid(pathParam(req.params.id), "id");
@@ -304,7 +389,7 @@ export function reportsRouter(
     })();
   });
 
-  // PATCH /reports/:id — Owner edit while DIAJUKAN
+  // PATCH /reports/:id - Perubahan oleh pemilik saat status DIAJUKAN
   router.patch("/reports/:id", ...citizenWrite, (req, res) => {
     void (async () => {
       const id = parseUuid(pathParam(req.params.id), "id");
@@ -325,14 +410,15 @@ export function reportsRouter(
 
       try {
         const updated = await store.patchOwnerReport(id.value, actorId, body.value);
-        res.json({ data: toOwnerReportDetail(updated) });
+        const withSignedUrls = await attachEvidenceSignedUrls(updated, signUrl);
+        res.json({ data: toOwnerReportDetail(withSignedUrls) });
       } catch (cause) {
         writeFailure(res, cause, "Gagal memperbarui laporan.");
       }
     })();
   });
 
-  // DELETE /reports/:id — Owner soft delete while DIAJUKAN
+  // DELETE /reports/:id - Arsip (soft delete) oleh pemilik saat status DIAJUKAN
   router.delete("/reports/:id", ...citizenWrite, (req, res) => {
     void (async () => {
       const id = parseUuid(pathParam(req.params.id), "id");
@@ -355,7 +441,7 @@ export function reportsRouter(
     })();
   });
 
-  // POST /reports/:id/review — DIAJUKAN -> DITINJAU (ADMIN)
+  // POST /reports/:id/review - DIAJUKAN -> DITINJAU (ADMIN)
   router.post("/reports/:id/review", ...adminWrite, (req, res) => {
     void (async () => {
       const id = parseUuid(pathParam(req.params.id), "id");
@@ -376,14 +462,15 @@ export function reportsRouter(
 
       try {
         const updated = await store.reviewReport(id.value, actorId, body.value.note);
-        res.json({ data: toAdminReportDetail(updated) });
+        const withSignedUrls = await attachEvidenceSignedUrls(updated, signUrl);
+        res.json({ data: toAdminReportDetail(withSignedUrls) });
       } catch (cause) {
         writeFailure(res, cause, "Gagal memindahkan laporan ke status DITINJAU.");
       }
     })();
   });
 
-  // POST /reports/:id/decision — DITINJAU -> TERVERIFIKASI / DITOLAK (ADMIN)
+  // POST /reports/:id/decision - DITINJAU -> TERVERIFIKASI / DITOLAK (ADMIN)
   router.post("/reports/:id/decision", ...adminWrite, (req, res) => {
     void (async () => {
       const id = parseUuid(pathParam(req.params.id), "id");
@@ -404,14 +491,15 @@ export function reportsRouter(
 
       try {
         const updated = await store.decideReport(id.value, actorId, body.value);
-        res.json({ data: toAdminReportDetail(updated) });
+        const withSignedUrls = await attachEvidenceSignedUrls(updated, signUrl);
+        res.json({ data: toAdminReportDetail(withSignedUrls) });
       } catch (cause) {
         writeFailure(res, cause, "Gagal memproses keputusan laporan.");
       }
     })();
   });
 
-  // PATCH /reports/:id/publication — Moderasi publikasi tanpa transisi status (ADMIN)
+  // PATCH /reports/:id/publication - Moderasi publikasi tanpa transisi status (ADMIN)
   router.patch("/reports/:id/publication", ...adminWrite, (req, res) => {
     void (async () => {
       const id = parseUuid(pathParam(req.params.id), "id");
@@ -432,14 +520,15 @@ export function reportsRouter(
 
       try {
         const updated = await store.updatePublication(id.value, actorId, body.value);
-        res.json({ data: toAdminReportDetail(updated) });
+        const withSignedUrls = await attachEvidenceSignedUrls(updated, signUrl);
+        res.json({ data: toAdminReportDetail(withSignedUrls) });
       } catch (cause) {
         writeFailure(res, cause, "Gagal memperbarui pengaturan publikasi laporan.");
       }
     })();
   });
 
-  // POST /reports/:id/assign — TERVERIFIKASI -> DITUGASKAN atomik (ADMIN)
+  // POST /reports/:id/assign - TERVERIFIKASI -> DITUGASKAN atomik (ADMIN)
   router.post("/reports/:id/assign", ...adminWrite, (req, res) => {
     void (async () => {
       const id = parseUuid(pathParam(req.params.id), "id");
@@ -460,14 +549,15 @@ export function reportsRouter(
 
       try {
         const updated = await store.assignTeams(id.value, actorId, body.value);
-        res.json({ data: toAdminReportDetail(updated) });
+        const withSignedUrls = await attachEvidenceSignedUrls(updated, signUrl);
+        res.json({ data: toAdminReportDetail(withSignedUrls) });
       } catch (cause) {
         writeFailure(res, cause, "Gagal menugaskan tim pada laporan.");
       }
     })();
   });
 
-  // POST /reports/:id/start — DITUGASKAN -> DITINDAKLANJUTI (ADMIN)
+  // POST /reports/:id/start - DITUGASKAN -> DITINDAKLANJUTI (ADMIN)
   router.post("/reports/:id/start", ...adminWrite, (req, res) => {
     void (async () => {
       const id = parseUuid(pathParam(req.params.id), "id");
@@ -488,14 +578,15 @@ export function reportsRouter(
 
       try {
         const updated = await store.startEnforcement(id.value, actorId, body.value.note);
-        res.json({ data: toAdminReportDetail(updated) });
+        const withSignedUrls = await attachEvidenceSignedUrls(updated, signUrl);
+        res.json({ data: toAdminReportDetail(withSignedUrls) });
       } catch (cause) {
         writeFailure(res, cause, "Gagal memulai tindak lanjut laporan.");
       }
     })();
   });
 
-  // POST /reports/:id/resolve — DITINDAKLANJUTI -> SELESAI + bukti foto admin
+  // POST /reports/:id/resolve - DITINDAKLANJUTI -> SELESAI + bukti foto admin
   router.post("/reports/:id/resolve", ...adminWrite, (req, res) => {
     void (async () => {
       const id = parseUuid(pathParam(req.params.id), "id");
@@ -548,8 +639,9 @@ export function reportsRouter(
           mimeType: stored.mimeType,
           sizeBytes: stored.sizeBytes,
         });
+        const withSignedUrls = await attachEvidenceSignedUrls(resolved, signUrl);
 
-        res.json({ data: toAdminReportDetail(resolved) });
+        res.json({ data: toAdminReportDetail(withSignedUrls) });
       } catch (cause) {
         await compensateDeleteObjects(uploadedKeys);
         writeFailure(res, cause, "Gagal menyelesaikan laporan.");

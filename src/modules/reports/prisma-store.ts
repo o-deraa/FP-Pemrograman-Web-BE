@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
+import { ERROR_CODES } from "../../constants/domain";
 import { Prisma } from "../../generated/prisma/client";
 import type { ReportStatus } from "../../generated/prisma/enums";
 import { db } from "../../lib/prisma";
+import { uniqueViolationTarget } from "../master/errors";
 import type { ReportRecord } from "./dto";
 import { ReportConflict, ReportForbidden, ReportNotFound, ReportValidation } from "./errors";
 import type {
@@ -15,6 +17,7 @@ import type {
   AssignInput,
   DashboardStatsQuery,
   DecisionInput,
+  MapReportsQuery,
   PatchOwnerReportInput,
   PublicationInput,
   ReportListQuery,
@@ -92,6 +95,33 @@ function mapReport(row: PrismaReportWithRelations): ReportRecord {
   };
 }
 
+function buildMapWhere(query: MapReportsQuery, publicOnly: boolean): Prisma.ReportWhereInput {
+  return {
+    deletedAt: null,
+    status: { in: query.statuses },
+    ...(publicOnly
+      ? {
+          publishLocation: true,
+          publicLocationApprovedAt: { not: null },
+        }
+      : {}),
+    ...(query.categoryId ? { categoryId: query.categoryId } : {}),
+    ...(query.locationId ? { parkingLocationId: query.locationId } : {}),
+    ...(query.bbox
+      ? {
+          latitude: {
+            gte: new Prisma.Decimal(query.bbox.minLat),
+            lte: new Prisma.Decimal(query.bbox.maxLat),
+          },
+          longitude: {
+            gte: new Prisma.Decimal(query.bbox.minLng),
+            lte: new Prisma.Decimal(query.bbox.maxLng),
+          },
+        }
+      : {}),
+  };
+}
+
 export class PrismaReportsStore implements ReportsStore {
   async listReports(query: ReportListQuery, viewer: ViewerContext) {
     const where: Prisma.ReportWhereInput = { deletedAt: null };
@@ -111,7 +141,10 @@ export class PrismaReportsStore implements ReportsStore {
         { publicDescription: { contains: query.search, mode: "insensitive" } },
       ];
     }
-    if (query.status) where.status = query.status;
+    if (query.statuses && query.statuses.length > 0) {
+      where.status =
+        query.statuses.length === 1 ? query.statuses[0] : { in: query.statuses };
+    }
     if (query.categoryId) where.categoryId = query.categoryId;
     if (query.locationId) where.parkingLocationId = query.locationId;
     if (query.occurredFrom || query.occurredTo) {
@@ -133,6 +166,38 @@ export class PrismaReportsStore implements ReportsStore {
       prisma.report.count({ where }),
     ]);
 
+    return { items: rows.map(mapReport), total };
+  }
+
+  async listPublicMapReports(query: MapReportsQuery) {
+    const where = buildMapWhere(query, true);
+    const prisma = db();
+    const [rows, total] = await Promise.all([
+      prisma.report.findMany({
+        where,
+        include: REPORT_INCLUDE,
+        orderBy: [{ [query.sortBy]: query.order }, { id: "asc" }],
+        skip: query.skip,
+        take: query.limit,
+      }),
+      prisma.report.count({ where }),
+    ]);
+    return { items: rows.map(mapReport), total };
+  }
+
+  async listAdminMapReports(query: MapReportsQuery) {
+    const where = buildMapWhere(query, false);
+    const prisma = db();
+    const [rows, total] = await Promise.all([
+      prisma.report.findMany({
+        where,
+        include: REPORT_INCLUDE,
+        orderBy: [{ [query.sortBy]: query.order }, { id: "asc" }],
+        skip: query.skip,
+        take: query.limit,
+      }),
+      prisma.report.count({ where }),
+    ]);
     return { items: rows.map(mapReport), total };
   }
 
@@ -166,86 +231,86 @@ export class PrismaReportsStore implements ReportsStore {
   }
 
   async createReport(input: CreateReportInput) {
-    return db().$transaction(async (tx) => {
-      const cat = await tx.reportCategory.findUnique({ where: { id: input.categoryId } });
-      if (!cat) throw new ReportNotFound("Kategori laporan tidak ditemukan.");
-      if (!cat.isActive) throw new ReportValidation("Kategori laporan tidak aktif.");
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        return await db().$transaction(async (tx) => {
+          const cat = await tx.reportCategory.findUnique({ where: { id: input.categoryId } });
+          if (!cat) throw new ReportNotFound("Kategori laporan tidak ditemukan.");
+          if (!cat.isActive) throw new ReportValidation("Kategori laporan tidak aktif.");
 
-      if (input.parkingLocationId) {
-        const loc = await tx.parkingLocation.findUnique({ where: { id: input.parkingLocationId } });
-        if (!loc) throw new ReportNotFound("Lokasi parkir tidak ditemukan.");
-      }
-      if (input.attendantId) {
-        const att = await tx.parkingAttendant.findUnique({ where: { id: input.attendantId } });
-        if (!att) throw new ReportNotFound("Juru parkir tidak ditemukan.");
-      }
+          if (input.parkingLocationId) {
+            const loc = await tx.parkingLocation.findUnique({ where: { id: input.parkingLocationId } });
+            if (!loc) throw new ReportNotFound("Lokasi parkir tidak ditemukan.");
+          }
+          if (input.attendantId) {
+            const att = await tx.parkingAttendant.findUnique({ where: { id: input.attendantId } });
+            if (!att) throw new ReportNotFound("Juru parkir tidak ditemukan.");
+          }
 
-      const id = randomUUID();
-      const now = new Date();
-      const publicCode = `JP-${now.getUTCFullYear()}-${id.slice(0, 6).toUpperCase()}`;
+          const id = randomUUID();
+          const now = new Date();
+          const entropy = randomUUID().replace(/-/g, "").slice(0, 6).toUpperCase();
+          const publicCode = `JP-${now.getUTCFullYear()}-${entropy}`;
 
-      const created = await tx.report.create({
-        data: {
-          id,
-          publicCode,
-          reporterId: input.reporterId,
-          categoryId: input.categoryId,
-          parkingLocationId: input.parkingLocationId ?? null,
-          attendantId: input.attendantId ?? null,
-          title: input.title,
-          description: input.description,
-          latitude: new Prisma.Decimal(input.latitude),
-          longitude: new Prisma.Decimal(input.longitude),
-          locationSource: input.locationSource,
-          locationNote: input.locationNote ?? null,
-          locationConfirmed: true,
-          occurredAt: input.occurredAt,
-          status: "DIAJUKAN",
-          evidence: {
-            create: input.evidence.map((ev) => ({
-              kind: "LAPORAN",
-              storageKey: ev.storageKey,
-              mimeType: ev.mimeType,
-              sizeBytes: ev.sizeBytes,
-            })),
-          },
-          statusLogs: {
-            create: {
-              actorId: input.reporterId,
-              fromStatus: null,
-              toStatus: "DIAJUKAN",
-              note: "Laporan diajukan oleh pelapor.",
+          const created = await tx.report.create({
+            data: {
+              id,
+              publicCode,
+              reporterId: input.reporterId,
+              categoryId: input.categoryId,
+              parkingLocationId: input.parkingLocationId ?? null,
+              attendantId: input.attendantId ?? null,
+              title: input.title,
+              description: input.description,
+              latitude: new Prisma.Decimal(input.latitude),
+              longitude: new Prisma.Decimal(input.longitude),
+              locationSource: input.locationSource,
+              locationNote: input.locationNote ?? null,
+              locationConfirmed: true,
+              occurredAt: input.occurredAt,
+              status: "DIAJUKAN",
+              evidence: {
+                create: input.evidence.map((ev) => ({
+                  kind: "LAPORAN",
+                  storageKey: ev.storageKey,
+                  mimeType: ev.mimeType,
+                  sizeBytes: ev.sizeBytes,
+                })),
+              },
+              statusLogs: {
+                create: {
+                  actorId: input.reporterId,
+                  fromStatus: null,
+                  toStatus: "DIAJUKAN",
+                  note: "Laporan diajukan oleh pelapor.",
+                },
+              },
             },
-          },
-        },
-        include: REPORT_INCLUDE,
-      });
+            include: REPORT_INCLUDE,
+          });
 
-      return mapReport(created);
-    });
+          return mapReport(created);
+        });
+      } catch (cause) {
+        if (uniqueViolationTarget(cause) === "publicCode" && attempt < 2) {
+          continue;
+        }
+        throw cause;
+      }
+    }
+    throw new ReportConflict("Gagal membuat kode publik unik untuk laporan.");
   }
 
   async patchOwnerReport(id: string, actorId: string, input: PatchOwnerReportInput) {
     return db().$transaction(async (tx) => {
-      const report = await tx.report.findFirst({ where: { id, deletedAt: null } });
-      if (!report || report.reporterId !== actorId) {
-        throw new ReportNotFound("Laporan tidak ditemukan.");
-      }
-      if (report.status !== "DIAJUKAN") {
-        throw new ReportConflict(
-          "Laporan hanya dapat diubah saat status masih DIAJUKAN.",
-          "INVALID_STATUS_TRANSITION",
-        );
-      }
-
       if (input.categoryId) {
         const cat = await tx.reportCategory.findUnique({ where: { id: input.categoryId } });
         if (!cat) throw new ReportNotFound("Kategori laporan tidak ditemukan.");
         if (!cat.isActive) throw new ReportValidation("Kategori laporan tidak aktif.");
       }
 
-      const updated = await tx.report.update({
-        where: { id },
+      const changed = await tx.report.updateMany({
+        where: { id, reporterId: actorId, deletedAt: null, status: "DIAJUKAN" },
         data: {
           ...(input.title !== undefined ? { title: input.title } : {}),
           ...(input.description !== undefined
@@ -263,8 +328,21 @@ export class PrismaReportsStore implements ReportsStore {
               }
             : {}),
         },
-        include: REPORT_INCLUDE,
       });
+
+      if (changed.count === 0) {
+        const existing = await tx.report.findFirst({
+          where: { id, deletedAt: null },
+          select: { reporterId: true },
+        });
+        if (!existing || existing.reporterId !== actorId) {
+          throw new ReportNotFound("Laporan tidak ditemukan.");
+        }
+        throw new ReportConflict(
+          "Laporan hanya dapat diubah saat status masih DIAJUKAN.",
+          ERROR_CODES.INVALID_TRANSITION,
+        );
+      }
 
       await tx.auditLog.create({
         data: {
@@ -276,27 +354,36 @@ export class PrismaReportsStore implements ReportsStore {
         },
       });
 
+      const updated = await tx.report.findUniqueOrThrow({
+        where: { id },
+        include: REPORT_INCLUDE,
+      });
       return mapReport(updated);
     });
   }
 
   async softDeleteOwnerReport(id: string, actorId: string) {
     await db().$transaction(async (tx) => {
-      const report = await tx.report.findFirst({ where: { id, deletedAt: null } });
-      if (!report || report.reporterId !== actorId) {
-        throw new ReportNotFound("Laporan tidak ditemukan.");
-      }
-      if (report.status !== "DIAJUKAN") {
-        throw new ReportConflict(
-          "Laporan hanya dapat diarsipkan saat status masih DIAJUKAN.",
-          "INVALID_STATUS_TRANSITION",
-        );
-      }
       const now = new Date();
-      await tx.report.update({
-        where: { id },
+      const changed = await tx.report.updateMany({
+        where: { id, reporterId: actorId, deletedAt: null, status: "DIAJUKAN" },
         data: { deletedAt: now },
       });
+
+      if (changed.count === 0) {
+        const existing = await tx.report.findFirst({
+          where: { id, deletedAt: null },
+          select: { reporterId: true },
+        });
+        if (!existing || existing.reporterId !== actorId) {
+          throw new ReportNotFound("Laporan tidak ditemukan.");
+        }
+        throw new ReportConflict(
+          "Laporan hanya dapat diarsipkan saat status masih DIAJUKAN.",
+          ERROR_CODES.INVALID_TRANSITION,
+        );
+      }
+
       await tx.auditLog.create({
         data: {
           actorId,
@@ -320,7 +407,7 @@ export class PrismaReportsStore implements ReportsStore {
         if (!exists) throw new ReportNotFound("Laporan tidak ditemukan.");
         throw new ReportConflict(
           "Hanya laporan berstatus DIAJUKAN yang dapat dipindahkan ke DITINJAU.",
-          "INVALID_STATUS_TRANSITION",
+          ERROR_CODES.INVALID_TRANSITION,
         );
       }
 
@@ -344,19 +431,10 @@ export class PrismaReportsStore implements ReportsStore {
 
   async decideReport(id: string, actorId: string, input: DecisionInput) {
     return db().$transaction(async (tx) => {
-      const report = await tx.report.findFirst({ where: { id, deletedAt: null } });
-      if (!report) throw new ReportNotFound("Laporan tidak ditemukan.");
-      if (report.status !== "DITINJAU") {
-        throw new ReportConflict(
-          "Keputusan hanya dapat diambil pada laporan berstatus DITINJAU.",
-          "INVALID_STATUS_TRANSITION",
-        );
-      }
-
       const now = new Date();
       if (input.decision === "TERIMA") {
-        const updated = await tx.report.update({
-          where: { id },
+        const changed = await tx.report.updateMany({
+          where: { id, deletedAt: null, status: "DITINJAU" },
           data: {
             status: "TERVERIFIKASI",
             publishLocation: input.publishLocation,
@@ -365,8 +443,15 @@ export class PrismaReportsStore implements ReportsStore {
               ? { publicDescription: input.publicDescription }
               : {}),
           },
-          include: REPORT_INCLUDE,
         });
+        if (changed.count === 0) {
+          const exists = await tx.report.findFirst({ where: { id, deletedAt: null }, select: { id: true } });
+          if (!exists) throw new ReportNotFound("Laporan tidak ditemukan.");
+          throw new ReportConflict(
+            "Keputusan hanya dapat diambil pada laporan berstatus DITINJAU.",
+            ERROR_CODES.INVALID_TRANSITION,
+          );
+        }
 
         await tx.reportStatusLog.create({
           data: {
@@ -392,6 +477,10 @@ export class PrismaReportsStore implements ReportsStore {
             },
           });
         }
+        const updated = await tx.report.findUniqueOrThrow({
+          where: { id },
+          include: REPORT_INCLUDE,
+        });
         return mapReport(updated);
       }
 
@@ -400,7 +489,7 @@ export class PrismaReportsStore implements ReportsStore {
         if (input.duplicateOfReportId === id) {
           throw new ReportConflict(
             "Laporan tidak boleh merujuk dirinya sendiri sebagai duplikat.",
-            "INVALID_CANONICAL_REPORT",
+            ERROR_CODES.INVALID_DUPLICATE_REFERENCE,
           );
         }
         const canonical = input.duplicateOfReportId
@@ -413,14 +502,14 @@ export class PrismaReportsStore implements ReportsStore {
         ) {
           throw new ReportConflict(
             "Laporan rujukan kanonis tidak valid atau belum terverifikasi.",
-            "INVALID_CANONICAL_REPORT",
+            ERROR_CODES.INVALID_DUPLICATE_REFERENCE,
           );
         }
         duplicateOfReportId = canonical.id;
       }
 
-      const updated = await tx.report.update({
-        where: { id },
+      const changed = await tx.report.updateMany({
+        where: { id, deletedAt: null, status: "DITINJAU" },
         data: {
           status: "DITOLAK",
           rejectionReason: input.rejectionReason,
@@ -429,8 +518,15 @@ export class PrismaReportsStore implements ReportsStore {
           publishLocation: false,
           publicLocationApprovedAt: null,
         },
-        include: REPORT_INCLUDE,
       });
+      if (changed.count === 0) {
+        const exists = await tx.report.findFirst({ where: { id, deletedAt: null }, select: { id: true } });
+        if (!exists) throw new ReportNotFound("Laporan tidak ditemukan.");
+        throw new ReportConflict(
+          "Keputusan hanya dapat diambil pada laporan berstatus DITINJAU.",
+          ERROR_CODES.INVALID_TRANSITION,
+        );
+      }
 
       await tx.reportStatusLog.create({
         data: {
@@ -442,6 +538,10 @@ export class PrismaReportsStore implements ReportsStore {
         },
       });
 
+      const updated = await tx.report.findUniqueOrThrow({
+        where: { id },
+        include: REPORT_INCLUDE,
+      });
       return mapReport(updated);
     });
   }
@@ -453,7 +553,7 @@ export class PrismaReportsStore implements ReportsStore {
       if (!CANONICAL_ELIGIBLE_STATUSES.has(report.status)) {
         throw new ReportConflict(
           "Publikasi hanya dapat diatur setelah laporan terverifikasi.",
-          "INVALID_STATUS_TRANSITION",
+          ERROR_CODES.INVALID_TRANSITION,
         );
       }
 
@@ -470,8 +570,14 @@ export class PrismaReportsStore implements ReportsStore {
       }
 
       const now = new Date();
-      const updated = await tx.report.update({
-        where: { id },
+      const changed = await tx.report.updateMany({
+        where: {
+          id,
+          deletedAt: null,
+          status: { in: ["TERVERIFIKASI", "DITUGASKAN", "DITINDAKLANJUTI", "SELESAI"] },
+          publishLocation: report.publishLocation,
+          publicDescription: report.publicDescription,
+        },
         data: {
           publishLocation: nextPublish,
           publicLocationApprovedAt: nextPublish
@@ -479,8 +585,14 @@ export class PrismaReportsStore implements ReportsStore {
             : null,
           publicDescription: nextDesc,
         },
-        include: REPORT_INCLUDE,
       });
+
+      if (changed.count === 0) {
+        throw new ReportConflict(
+          "Pengaturan publikasi berubah bersamaan oleh permintaan lain.",
+          ERROR_CODES.CONFLICT,
+        );
+      }
 
       await tx.auditLog.create({
         data: {
@@ -499,12 +611,16 @@ export class PrismaReportsStore implements ReportsStore {
         },
       });
 
+      const updated = await tx.report.findUniqueOrThrow({
+        where: { id },
+        include: REPORT_INCLUDE,
+      });
       return mapReport(updated);
     });
   }
 
   async assignTeams(id: string, actorId: string, input: AssignInput) {
-    // Wajib mengikuti protokol penguncian: Team terlebih dahulu (SELECT ... FOR UPDATE), kemudian Report.
+    // Protokol penguncian: Team terlebih dahulu (SELECT ... FOR UPDATE), kemudian Report.
     return db().$transaction(async (tx) => {
       const sortedTeamIds = [...input.teamIds].sort();
       const lockedTeams = await tx.$queryRaw<
@@ -536,8 +652,21 @@ export class PrismaReportsStore implements ReportsStore {
       }
       if (report.status !== "TERVERIFIKASI") {
         throw new ReportConflict(
-          "Penugasan tim hanya dapat dilakukan pada laporan berstatus TERVERIFIKASI.",
-          "INVALID_STATUS_TRANSITION",
+          report.status === "DITUGASKAN"
+            ? "Laporan sudah memiliki penugasan tim aktif."
+            : "Penugasan tim hanya dapat dilakukan pada laporan berstatus TERVERIFIKASI.",
+          report.status === "DITUGASKAN" ? "ASSIGNMENT_CONFLICT" : ERROR_CODES.INVALID_TRANSITION,
+        );
+      }
+
+      const existingSameTeam = await tx.reportTeamAssignment.findFirst({
+        where: { reportId: id, teamId: { in: sortedTeamIds } },
+        select: { id: true },
+      });
+      if (existingSameTeam) {
+        throw new ReportConflict(
+          "Tim tersebut sudah pernah ditugaskan pada laporan ini.",
+          "ASSIGNMENT_CONFLICT",
         );
       }
 
@@ -556,14 +685,24 @@ export class PrismaReportsStore implements ReportsStore {
         }
       }
 
-      await tx.reportTeamAssignment.createMany({
-        data: sortedTeamIds.map((teamId) => ({
-          reportId: id,
-          teamId,
-          status: "AKTIF",
-          note: input.note,
-        })),
-      });
+      try {
+        await tx.reportTeamAssignment.createMany({
+          data: sortedTeamIds.map((teamId) => ({
+            reportId: id,
+            teamId,
+            status: "AKTIF",
+            note: input.note,
+          })),
+        });
+      } catch (cause) {
+        if (uniqueViolationTarget(cause)) {
+          throw new ReportConflict(
+            "Konflik penugasan tim pada laporan yang sama.",
+            "ASSIGNMENT_CONFLICT",
+          );
+        }
+        throw cause;
+      }
 
       await tx.report.update({
         where: { id },
@@ -599,7 +738,7 @@ export class PrismaReportsStore implements ReportsStore {
         if (!exists) throw new ReportNotFound("Laporan tidak ditemukan.");
         throw new ReportConflict(
           "Tindak lanjut hanya dapat dimulai dari status DITUGASKAN.",
-          "INVALID_STATUS_TRANSITION",
+          ERROR_CODES.INVALID_TRANSITION,
         );
       }
 
@@ -637,7 +776,7 @@ export class PrismaReportsStore implements ReportsStore {
         if (!exists) throw new ReportNotFound("Laporan tidak ditemukan.");
         throw new ReportConflict(
           "Penyelesaian hanya dapat dilakukan dari status DITINDAKLANJUTI.",
-          "INVALID_STATUS_TRANSITION",
+          ERROR_CODES.INVALID_TRANSITION,
         );
       }
 
@@ -722,7 +861,7 @@ export class PrismaReportsStore implements ReportsStore {
     };
 
     const prisma = db();
-    const [total, statusGroups, categoryGroups, duplicateRejected, repeatLocationCount] =
+    const [total, statusGroups, categoryGroups, duplicateRejected, locationGroups] =
       await Promise.all([
         prisma.report.count({ where }),
         prisma.report.groupBy({ by: ["status"], where, _count: { _all: true } }),
@@ -730,8 +869,14 @@ export class PrismaReportsStore implements ReportsStore {
         prisma.report.count({
           where: { ...where, status: "DITOLAK", rejectionReason: "DUPLIKAT" },
         }),
-        prisma.report.count({
-          where: { ...where, recurrenceOfReportId: { not: null } },
+        prisma.report.groupBy({
+          by: ["parkingLocationId"],
+          where: {
+            ...where,
+            parkingLocationId: { not: null },
+            NOT: { AND: [{ status: "DITOLAK" }, { rejectionReason: "DUPLIKAT" }] },
+          },
+          _count: { _all: true },
         }),
       ]);
 
@@ -740,6 +885,10 @@ export class PrismaReportsStore implements ReportsStore {
 
     const byCategory: Record<string, number> = {};
     for (const g of categoryGroups) byCategory[g.categoryId] = g._count._all;
+
+    const repeatLocationCount = locationGroups.filter(
+      (g) => g.parkingLocationId !== null && g._count._all >= 2,
+    ).length;
 
     return {
       total,

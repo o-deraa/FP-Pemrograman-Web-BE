@@ -4,17 +4,20 @@ import type {
   ReportStatus,
   UserRole,
 } from "../../generated/prisma/enums";
-import type {
-  ReportAssignmentRecord,
-  ReportEvidenceRecord,
-  ReportRecord,
-  ReportStatusLogRecord,
+import { ERROR_CODES } from "../../constants/domain";
+import {
+  canPublishExactLocation,
+  type ReportAssignmentRecord,
+  type ReportEvidenceRecord,
+  type ReportRecord,
+  type ReportStatusLogRecord,
 } from "./dto";
 import { ReportConflict, ReportForbidden, ReportNotFound, ReportValidation } from "./errors";
 import type {
   AssignInput,
   DashboardStatsQuery,
   DecisionInput,
+  MapReportsQuery,
   PatchOwnerReportInput,
   PublicationInput,
   ReportListQuery,
@@ -63,6 +66,8 @@ export type RepeatLocationResult = {
 
 export interface ReportsStore {
   listReports(query: ReportListQuery, viewer: ViewerContext): Promise<{ items: ReportRecord[]; total: number }>;
+  listPublicMapReports(query: MapReportsQuery): Promise<{ items: ReportRecord[]; total: number }>;
+  listAdminMapReports(query: MapReportsQuery): Promise<{ items: ReportRecord[]; total: number }>;
   getReportById(id: string): Promise<ReportRecord | null>;
   getReportLogs(id: string): Promise<ReportStatusLogRecord[] | null>;
   createReport(input: CreateReportInput): Promise<ReportRecord>;
@@ -125,7 +130,10 @@ export class MemoryReportsStore implements ReportsStore {
           (r.publicDescription && r.publicDescription.toLowerCase().includes(q)),
       );
     }
-    if (query.status) items = items.filter((r) => r.status === query.status);
+    if (query.statuses && query.statuses.length > 0) {
+      const allowed = new Set(query.statuses);
+      items = items.filter((r) => allowed.has(r.status));
+    }
     if (query.categoryId) items = items.filter((r) => r.categoryId === query.categoryId);
     if (query.locationId) items = items.filter((r) => r.parkingLocationId === query.locationId);
     if (query.occurredFrom) items = items.filter((r) => r.occurredAt >= query.occurredFrom!);
@@ -142,6 +150,45 @@ export class MemoryReportsStore implements ReportsStore {
       items: items.slice(query.skip, query.skip + query.limit),
       total,
     };
+  }
+
+  private filterMapItems(items: ReportRecord[], query: MapReportsQuery) {
+    const statusSet = new Set(query.statuses);
+    let filtered = items.filter((r) => r.deletedAt === null && statusSet.has(r.status));
+
+    if (query.categoryId) filtered = filtered.filter((r) => r.categoryId === query.categoryId);
+    if (query.locationId) filtered = filtered.filter((r) => r.parkingLocationId === query.locationId);
+    if (query.bbox) {
+      const { minLat, minLng, maxLat, maxLng } = query.bbox;
+      filtered = filtered.filter(
+        (r) =>
+          r.latitude >= minLat &&
+          r.latitude <= maxLat &&
+          r.longitude >= minLng &&
+          r.longitude <= maxLng,
+      );
+    }
+
+    filtered.sort((a, b) => {
+      const diff = a[query.sortBy].getTime() - b[query.sortBy].getTime();
+      if (diff !== 0) return query.order === "asc" ? diff : -diff;
+      return a.id.localeCompare(b.id);
+    });
+
+    const total = filtered.length;
+    return {
+      items: filtered.slice(query.skip, query.skip + query.limit),
+      total,
+    };
+  }
+
+  async listPublicMapReports(query: MapReportsQuery) {
+    const eligible = Array.from(this.reports.values()).filter((r) => canPublishExactLocation(r));
+    return this.filterMapItems(eligible, query);
+  }
+
+  async listAdminMapReports(query: MapReportsQuery) {
+    return this.filterMapItems(Array.from(this.reports.values()), query);
   }
 
   async getReportById(id: string) {
@@ -232,7 +279,7 @@ export class MemoryReportsStore implements ReportsStore {
     if (report.status !== "DIAJUKAN") {
       throw new ReportConflict(
         "Laporan hanya dapat diubah saat status masih DIAJUKAN.",
-        "INVALID_STATUS_TRANSITION",
+        ERROR_CODES.INVALID_TRANSITION,
       );
     }
     if (input.categoryId) {
@@ -273,7 +320,7 @@ export class MemoryReportsStore implements ReportsStore {
     if (report.status !== "DIAJUKAN") {
       throw new ReportConflict(
         "Laporan hanya dapat diarsipkan saat status masih DIAJUKAN.",
-        "INVALID_STATUS_TRANSITION",
+        ERROR_CODES.INVALID_TRANSITION,
       );
     }
     report.deletedAt = new Date();
@@ -293,7 +340,7 @@ export class MemoryReportsStore implements ReportsStore {
     if (report.status !== "DIAJUKAN") {
       throw new ReportConflict(
         "Hanya laporan berstatus DIAJUKAN yang dapat dipindahkan ke DITINJAU.",
-        "INVALID_STATUS_TRANSITION",
+        ERROR_CODES.INVALID_TRANSITION,
       );
     }
     const now = new Date();
@@ -320,7 +367,7 @@ export class MemoryReportsStore implements ReportsStore {
     if (report.status !== "DITINJAU") {
       throw new ReportConflict(
         "Keputusan hanya dapat diambil pada laporan berstatus DITINJAU.",
-        "INVALID_STATUS_TRANSITION",
+        ERROR_CODES.INVALID_TRANSITION,
       );
     }
 
@@ -364,7 +411,7 @@ export class MemoryReportsStore implements ReportsStore {
       if (input.duplicateOfReportId === id) {
         throw new ReportConflict(
           "Laporan tidak boleh merujuk dirinya sendiri sebagai duplikat.",
-          "INVALID_CANONICAL_REPORT",
+          ERROR_CODES.INVALID_DUPLICATE_REFERENCE,
         );
       }
       const canonical = input.duplicateOfReportId
@@ -377,7 +424,7 @@ export class MemoryReportsStore implements ReportsStore {
       ) {
         throw new ReportConflict(
           "Laporan rujukan kanonis tidak valid atau belum terverifikasi.",
-          "INVALID_CANONICAL_REPORT",
+          ERROR_CODES.INVALID_DUPLICATE_REFERENCE,
         );
       }
       report.duplicateOfReportId = canonical.id;
@@ -410,7 +457,7 @@ export class MemoryReportsStore implements ReportsStore {
     if (!CANONICAL_ELIGIBLE_STATUSES.has(report.status)) {
       throw new ReportConflict(
         "Publikasi hanya dapat diatur setelah laporan terverifikasi.",
-        "INVALID_STATUS_TRANSITION",
+        ERROR_CODES.INVALID_TRANSITION,
       );
     }
 
@@ -458,13 +505,22 @@ export class MemoryReportsStore implements ReportsStore {
     if (!report) throw new ReportNotFound("Laporan tidak ditemukan.");
     if (report.status !== "TERVERIFIKASI") {
       throw new ReportConflict(
-        "Penugasan tim hanya dapat dilakukan pada laporan berstatus TERVERIFIKASI.",
-        "INVALID_STATUS_TRANSITION",
+        report.status === "DITUGASKAN"
+          ? "Laporan sudah memiliki penugasan tim aktif."
+          : "Penugasan tim hanya dapat dilakukan pada laporan berstatus TERVERIFIKASI.",
+        report.status === "DITUGASKAN" ? "ASSIGNMENT_CONFLICT" : ERROR_CODES.INVALID_TRANSITION,
       );
     }
 
     const sortedTeamIds = [...input.teamIds].sort();
     for (const teamId of sortedTeamIds) {
+      if ((report.teamAssignments ?? []).some((a) => a.teamId === teamId)) {
+        throw new ReportConflict(
+          "Tim tersebut sudah pernah ditugaskan pada laporan ini.",
+          "ASSIGNMENT_CONFLICT",
+        );
+      }
+
       const team = this.teams.get(teamId);
       if (!team) throw new ReportNotFound(`Tim ${teamId} tidak ditemukan.`);
       if (!team.isActive) {
@@ -521,7 +577,7 @@ export class MemoryReportsStore implements ReportsStore {
     if (report.status !== "DITUGASKAN") {
       throw new ReportConflict(
         "Tindak lanjut hanya dapat dimulai dari status DITUGASKAN.",
-        "INVALID_STATUS_TRANSITION",
+        ERROR_CODES.INVALID_TRANSITION,
       );
     }
     const now = new Date();
@@ -552,7 +608,7 @@ export class MemoryReportsStore implements ReportsStore {
     if (report.status !== "DITINDAKLANJUTI") {
       throw new ReportConflict(
         "Penyelesaian hanya dapat dilakukan dari status DITINDAKLANJUTI.",
-        "INVALID_STATUS_TRANSITION",
+        ERROR_CODES.INVALID_TRANSITION,
       );
     }
     const now = new Date();
@@ -614,14 +670,26 @@ export class MemoryReportsStore implements ReportsStore {
 
     const byStatus: Record<string, number> = {};
     const byCategory: Record<string, number> = {};
+    const locationIncidentCounts = new Map<string, number>();
     let duplicateRejected = 0;
-    let repeatLocationCount = 0;
 
     for (const r of items) {
       byStatus[r.status] = (byStatus[r.status] ?? 0) + 1;
       byCategory[r.categoryId] = (byCategory[r.categoryId] ?? 0) + 1;
-      if (r.status === "DITOLAK" && r.rejectionReason === "DUPLIKAT") duplicateRejected++;
-      if (r.recurrenceOfReportId !== null) repeatLocationCount++;
+      const isDuplicate = r.status === "DITOLAK" && r.rejectionReason === "DUPLIKAT";
+      if (isDuplicate) {
+        duplicateRejected++;
+      } else if (r.parkingLocationId !== null) {
+        locationIncidentCounts.set(
+          r.parkingLocationId,
+          (locationIncidentCounts.get(r.parkingLocationId) ?? 0) + 1,
+        );
+      }
+    }
+
+    let repeatLocationCount = 0;
+    for (const count of locationIncidentCounts.values()) {
+      if (count >= 2) repeatLocationCount++;
     }
 
     return {

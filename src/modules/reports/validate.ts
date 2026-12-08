@@ -26,6 +26,27 @@ export const REPORT_STATUSES = [
   "DITOLAK",
 ] as const satisfies readonly ReportStatus[];
 
+export const PUBLIC_MARKER_STATUSES = [
+  "TERVERIFIKASI",
+  "DITUGASKAN",
+  "DITINDAKLANJUTI",
+  "SELESAI",
+] as const satisfies readonly ReportStatus[];
+
+export const PUBLIC_MARKER_DEFAULT_STATUSES: readonly ReportStatus[] = [
+  "TERVERIFIKASI",
+  "DITUGASKAN",
+  "DITINDAKLANJUTI",
+];
+
+export const ADMIN_MARKER_DEFAULT_STATUSES: readonly ReportStatus[] = [
+  "DIAJUKAN",
+  "DITINJAU",
+  "TERVERIFIKASI",
+  "DITUGASKAN",
+  "DITINDAKLANJUTI",
+];
+
 export const REJECTION_REASONS = [
   "DUPLIKAT",
   "BUKTI_TIDAK_MEMADAI",
@@ -44,18 +65,40 @@ export const LOCATION_SOURCES = [
 export const REPORT_SORT_FIELDS = ["createdAt", "updatedAt", "occurredAt"] as const;
 export type ReportSortField = (typeof REPORT_SORT_FIELDS)[number];
 
+export const MAP_SORT_FIELDS = ["occurredAt", "createdAt"] as const;
+export type MapSortField = (typeof MAP_SORT_FIELDS)[number];
+
 export const SORT_ORDERS = ["asc", "desc"] as const;
 export type SortOrder = (typeof SORT_ORDERS)[number];
 
 export type ReportListQuery = {
   search: string;
-  status?: ReportStatus;
+  statuses?: ReportStatus[];
   categoryId?: string;
   locationId?: string;
   mine: boolean;
   occurredFrom?: Date;
   occurredTo?: Date;
   sortBy: ReportSortField;
+  order: SortOrder;
+  page: number;
+  limit: number;
+  skip: number;
+};
+
+export type MapBoundingBox = {
+  minLat: number;
+  minLng: number;
+  maxLat: number;
+  maxLng: number;
+};
+
+export type MapReportsQuery = {
+  statuses: ReportStatus[];
+  categoryId?: string;
+  locationId?: string;
+  bbox?: MapBoundingBox;
+  sortBy: MapSortField;
   order: SortOrder;
   page: number;
   limit: number;
@@ -69,6 +112,42 @@ function parseBooleanQuery(value: string | undefined, name: string): Parsed<bool
   return bad(`Parameter "${name}" harus bernilai true atau false.`);
 }
 
+function parseStatusCsv<T extends string>(
+  rawValue: string | undefined,
+  allowed: readonly T[],
+  options: { allowDuplicateTokens: boolean },
+): Parsed<T[] | undefined> {
+  if (rawValue === undefined) return ok(undefined);
+  if (rawValue.trim() === "") {
+    return bad('Parameter "status" tidak boleh kosong.');
+  }
+
+  const tokens = rawValue.split(",");
+  const parsed: T[] = [];
+  const seen = new Set<T>();
+
+  for (const token of tokens) {
+    const trimmed = token.trim();
+    if (trimmed === "") {
+      return bad('Parameter "status" tidak boleh memuat token kosong.');
+    }
+    if (!allowed.includes(trimmed as T)) {
+      return bad(`Nilai status "${trimmed}" tidak valid untuk endpoint ini.`);
+    }
+    const status = trimmed as T;
+    if (seen.has(status)) {
+      if (!options.allowDuplicateTokens) {
+        return bad(`Nilai status "${trimmed}" tidak boleh duplikat.`);
+      }
+      continue;
+    }
+    seen.add(status);
+    parsed.push(status);
+  }
+
+  return ok(parsed);
+}
+
 export function parseReportListQuery(raw: Record<string, unknown>): Parsed<ReportListQuery> {
   const pagination = parsePagination(raw);
   if (!pagination.ok) return bad(pagination.message);
@@ -78,8 +157,10 @@ export function parseReportListQuery(raw: Record<string, unknown>): Parsed<Repor
 
   const statusRaw = single(raw, "status");
   if (!statusRaw.ok) return bad(statusRaw.message);
-  const status = parseEnum(statusRaw.value, REPORT_STATUSES, "status");
-  if (!status.ok) return bad(status.message);
+  const statuses = parseStatusCsv(statusRaw.value, REPORT_STATUSES, {
+    allowDuplicateTokens: false,
+  });
+  if (!statuses.ok) return bad(statuses.message);
 
   const categoryRaw = single(raw, "categoryId");
   if (!categoryRaw.ok) return bad(categoryRaw.message);
@@ -130,7 +211,7 @@ export function parseReportListQuery(raw: Record<string, unknown>): Parsed<Repor
 
   return ok({
     search: parseSearch(searchRaw.value, 100),
-    status: status.value,
+    statuses: statuses.value,
     categoryId,
     locationId,
     mine: mine.value ?? false,
@@ -141,6 +222,200 @@ export function parseReportListQuery(raw: Record<string, unknown>): Parsed<Repor
     page: pagination.value.page,
     limit: pagination.value.limit,
     skip: pagination.value.skip,
+  });
+}
+
+function parseMapPagination(raw: Record<string, unknown>): Parsed<{ page: number; limit: number; skip: number }> {
+  const pageRaw = single(raw, "page");
+  if (!pageRaw.ok) return bad(pageRaw.message);
+  let page = 1;
+  if (pageRaw.value !== undefined) {
+    if (!/^[1-9]\d*$/.test(pageRaw.value)) {
+      return bad('Parameter "page" harus berupa bilangan bulat positif.');
+    }
+    page = Number(pageRaw.value);
+    if (!Number.isSafeInteger(page)) {
+      return bad('Parameter "page" melebihi batas integer aman.');
+    }
+  }
+
+  const limitRaw = single(raw, "limit");
+  if (!limitRaw.ok) return bad(limitRaw.message);
+  let limit = 200;
+  if (limitRaw.value !== undefined) {
+    if (!/^[1-9]\d*$/.test(limitRaw.value)) {
+      return bad('Parameter "limit" harus berupa bilangan bulat positif.');
+    }
+    limit = Number(limitRaw.value);
+    if (!Number.isSafeInteger(limit) || limit > 500) {
+      return bad('Parameter "limit" harus bernilai antara 1 dan 500.');
+    }
+  }
+
+  const skip = (page - 1) * limit;
+  if (!Number.isSafeInteger(skip) || skip > 2_147_483_647) {
+    return bad("Kombinasi page dan limit melebihi batas offset aman.");
+  }
+
+  return ok({ page, limit, skip });
+}
+
+function parseBoundingBox(raw: Record<string, unknown>): Parsed<MapBoundingBox | undefined> {
+  const keys = ["minLat", "minLng", "maxLat", "maxLng"] as const;
+  const extracted: Partial<Record<(typeof keys)[number], string>> = {};
+  let presentCount = 0;
+
+  for (const key of keys) {
+    const val = single(raw, key);
+    if (!val.ok) return bad(val.message);
+    if (val.value !== undefined) {
+      if (val.value.trim() === "") {
+        return bad(`Parameter "${key}" tidak boleh kosong.`);
+      }
+      extracted[key] = val.value.trim();
+      presentCount++;
+    }
+  }
+
+  if (presentCount === 0) return ok(undefined);
+  if (presentCount < 4) {
+    return bad("Parameter bounding box wajib menyertakan minLat, minLng, maxLat, dan maxLng secara lengkap.");
+  }
+
+  const parseCoord = (text: string, min: number, max: number, name: string): number | null => {
+    if (!/^-?(?:\d+\.?\d*|\.\d+)$/.test(text)) return null;
+    const num = Number(text);
+    if (!Number.isFinite(num) || num < min || num > max) return null;
+    return num;
+  };
+
+  const minLat = parseCoord(extracted.minLat!, -90, 90, "minLat");
+  const maxLat = parseCoord(extracted.maxLat!, -90, 90, "maxLat");
+  const minLng = parseCoord(extracted.minLng!, -180, 180, "minLng");
+  const maxLng = parseCoord(extracted.maxLng!, -180, 180, "maxLng");
+
+  if (minLat === null || maxLat === null) {
+    return bad("minLat dan maxLat harus berupa angka valid antara -90 dan 90.");
+  }
+  if (minLng === null || maxLng === null) {
+    return bad("minLng dan maxLng harus berupa angka valid antara -180 dan 180.");
+  }
+  if (minLat > maxLat) {
+    return bad("Bounding box terbalik: minLat tidak boleh lebih besar dari maxLat.");
+  }
+  if (minLng > maxLng) {
+    return bad("Bounding box terbalik: minLng tidak boleh lebih besar dari maxLng.");
+  }
+
+  return ok({ minLat, minLng, maxLat, maxLng });
+}
+
+function parseCommonMapFilters(raw: Record<string, unknown>): Parsed<{
+  categoryId?: string;
+  locationId?: string;
+  bbox?: MapBoundingBox;
+  sortBy: MapSortField;
+  order: SortOrder;
+  page: number;
+  limit: number;
+  skip: number;
+}> {
+  const pagination = parseMapPagination(raw);
+  if (!pagination.ok) return bad(pagination.message);
+
+  const catRaw = single(raw, "categoryId");
+  if (!catRaw.ok) return bad(catRaw.message);
+  let categoryId: string | undefined;
+  if (catRaw.value !== undefined) {
+    const parsedCat = parseUuid(catRaw.value, "categoryId");
+    if (!parsedCat.ok) return bad(parsedCat.message);
+    categoryId = parsedCat.value;
+  }
+
+  const locRaw = single(raw, "locationId");
+  if (!locRaw.ok) return bad(locRaw.message);
+  let locationId: string | undefined;
+  if (locRaw.value !== undefined) {
+    const parsedLoc = parseUuid(locRaw.value, "locationId");
+    if (!parsedLoc.ok) return bad(parsedLoc.message);
+    locationId = parsedLoc.value;
+  }
+
+  const bbox = parseBoundingBox(raw);
+  if (!bbox.ok) return bad(bbox.message);
+
+  const sortByRaw = single(raw, "sortBy");
+  if (!sortByRaw.ok) return bad(sortByRaw.message);
+  const sortBy = parseEnum(sortByRaw.value, MAP_SORT_FIELDS, "sortBy");
+  if (!sortBy.ok) return bad(sortBy.message);
+
+  const orderRaw = single(raw, "order");
+  if (!orderRaw.ok) return bad(orderRaw.message);
+  const order = parseEnum(orderRaw.value, SORT_ORDERS, "order");
+  if (!order.ok) return bad(order.message);
+
+  return ok({
+    categoryId,
+    locationId,
+    bbox: bbox.value,
+    sortBy: sortBy.value ?? "occurredAt",
+    order: order.value ?? "desc",
+    page: pagination.value.page,
+    limit: pagination.value.limit,
+    skip: pagination.value.skip,
+  });
+}
+
+export function parsePublicMapQuery(raw: Record<string, unknown>): Parsed<MapReportsQuery> {
+  const common = parseCommonMapFilters(raw);
+  if (!common.ok) return bad(common.message);
+
+  const statusRaw = single(raw, "status");
+  if (!statusRaw.ok) return bad(statusRaw.message);
+  const statuses = parseStatusCsv(statusRaw.value, PUBLIC_MARKER_STATUSES, {
+    allowDuplicateTokens: true,
+  });
+  if (!statuses.ok) return bad(statuses.message);
+
+  return ok({
+    ...common.value,
+    statuses: statuses.value ?? [...PUBLIC_MARKER_DEFAULT_STATUSES],
+  });
+}
+
+export function parseAdminMapQuery(raw: Record<string, unknown>): Parsed<MapReportsQuery> {
+  const common = parseCommonMapFilters(raw);
+  if (!common.ok) return bad(common.message);
+
+  const historyRaw = single(raw, "includeHistory");
+  if (!historyRaw.ok) return bad(historyRaw.message);
+  let includeHistory = false;
+  if (historyRaw.value !== undefined) {
+    if (historyRaw.value === "true") includeHistory = true;
+    else if (historyRaw.value === "false") includeHistory = false;
+    else return bad('Parameter "includeHistory" harus bernilai true atau false.');
+  }
+
+  const statusRaw = single(raw, "status");
+  if (!statusRaw.ok) return bad(statusRaw.message);
+  const statuses = parseStatusCsv(statusRaw.value, REPORT_STATUSES, {
+    allowDuplicateTokens: true,
+  });
+  if (!statuses.ok) return bad(statuses.message);
+
+  if (statuses.value) {
+    if (!includeHistory && (statuses.value.includes("SELESAI") || statuses.value.includes("DITOLAK"))) {
+      return bad('Status historis "SELESAI" atau "DITOLAK" memerlukan includeHistory=true.');
+    }
+    return ok({
+      ...common.value,
+      statuses: statuses.value,
+    });
+  }
+
+  return ok({
+    ...common.value,
+    statuses: includeHistory ? [...REPORT_STATUSES] : [...ADMIN_MARKER_DEFAULT_STATUSES],
   });
 }
 
