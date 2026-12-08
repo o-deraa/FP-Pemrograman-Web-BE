@@ -3,6 +3,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
 import argon2 from "argon2";
 import express from "express";
+import type { RateBucket, RateLimitStore } from "../src/modules/auth/rate-limit";
 import { createAuthRouter, type AuthConfig } from "../src/modules/auth/routes";
 import type { AuthStore, PreAuthRecord, SessionRecord, UserRecord } from "../src/modules/auth/store";
 import { createReportsRouter } from "../src/modules/reports";
@@ -70,10 +71,49 @@ class MemoryAuthStore implements AuthStore {
   }
 }
 
+class MemoryRateLimitStore implements RateLimitStore {
+  private readonly buckets = new Map<string, RateBucket>();
+
+  async withAccountLock<T>(_key: string, action: () => Promise<T>): Promise<T> {
+    return action();
+  }
+
+  async read(key: string, now: Date): Promise<RateBucket | null> {
+    const existing = this.buckets.get(key);
+    if (!existing || existing.expiresAt <= now) {
+      this.buckets.delete(key);
+      return null;
+    }
+    return existing;
+  }
+
+  async increment(key: string, now: Date, windowMs: number): Promise<RateBucket> {
+    const existing = await this.read(key, now);
+    if (existing) {
+      existing.count += 1;
+      return existing;
+    }
+    const created: RateBucket = {
+      count: 1,
+      expiresAt: new Date(now.getTime() + windowMs),
+    };
+    this.buckets.set(key, created);
+    return created;
+  }
+}
+
 async function loginCookie(baseUrl: string, email: string): Promise<string> {
   const csrfRes = await fetch(`${baseUrl}/auth/csrf`);
-  const csrfJson = (await csrfRes.json()) as { data: { csrfToken: string } };
-  const preCookie = csrfRes.headers.getSetCookie()[0].split(";")[0];
+  assert.equal(csrfRes.status, 200, `GET /auth/csrf gagal (status ${csrfRes.status})`);
+
+  const csrfCookies = csrfRes.headers.getSetCookie();
+  const preCookieHeader = csrfCookies.find((c) => c.startsWith("jp_csrf="));
+  assert.ok(preCookieHeader, "Cookie jp_csrf tidak ditemukan pada respons /auth/csrf");
+  const preCookie = preCookieHeader.split(";")[0];
+
+  const csrfJson = (await csrfRes.json()) as { data?: { csrfToken?: string } };
+  const csrfToken = csrfJson.data?.csrfToken;
+  assert.ok(typeof csrfToken === "string" && csrfToken.length > 0, "csrfToken tidak valid");
 
   const loginRes = await fetch(`${baseUrl}/auth/login`, {
     method: "POST",
@@ -81,19 +121,22 @@ async function loginCookie(baseUrl: string, email: string): Promise<string> {
       "Content-Type": "application/json",
       Origin: "http://localhost:5173",
       Cookie: preCookie,
-      "X-CSRF-Token": csrfJson.data.csrfToken,
+      "X-CSRF-Token": csrfToken,
     },
     body: JSON.stringify({ email, password: "Password123!" }),
   });
+  assert.equal(loginRes.status, 200, `Login gagal untuk ${email} (status ${loginRes.status})`);
+
   const sessionSetCookie = loginRes.headers
     .getSetCookie()
     .find((c) => c.startsWith("jp_session="));
-  assert.ok(sessionSetCookie, `Login gagal untuk ${email} (status ${loginRes.status})`);
+  assert.ok(sessionSetCookie, `Cookie jp_session tidak ditemukan untuk ${email}`);
   return sessionSetCookie.split(";")[0];
 }
 
 async function setupServer() {
   const authStore = new MemoryAuthStore();
+  const rateStore = new MemoryRateLimitStore();
   const reportsStore = new MemoryReportsStore();
   const authConfig: AuthConfig = {
     secret: randomBytes(32),
@@ -133,7 +176,7 @@ async function setupServer() {
 
   const app = express();
   app.use(express.json());
-  app.use("/api/v1/auth", createAuthRouter(authStore, authConfig));
+  app.use("/api/v1/auth", createAuthRouter(authStore, authConfig, rateStore));
   app.use(
     "/api/v1",
     createReportsRouter({
