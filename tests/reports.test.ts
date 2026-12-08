@@ -1,4 +1,4 @@
-﻿import assert from "node:assert/strict";
+import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
 import argon2 from "argon2";
@@ -8,6 +8,7 @@ import { createAuthRouter, type AuthConfig } from "../src/modules/auth/routes";
 import type { AuthStore, PreAuthRecord, SessionRecord, UserRecord } from "../src/modules/auth/store";
 import { createReportsRouter } from "../src/modules/reports";
 import { MemoryReportsStore } from "../src/modules/reports/store";
+import { validateReportsPostgresEnv } from "./reports-postgres.test";
 
 class MemoryAuthStore implements AuthStore {
   users = new Map<string, UserRecord>();
@@ -690,4 +691,224 @@ test("Dashboard stats repeatLocationCount stays consistent with repeat-locations
   } finally {
     server.close();
   }
+});
+
+async function loginWithCsrf(baseUrl: string, email: string): Promise<{ cookie: string; csrfToken: string }> {
+  const csrfRes = await fetch(`${baseUrl}/auth/csrf`);
+  assert.equal(csrfRes.status, 200);
+  const preCookie = csrfRes.headers.getSetCookie().find((c) => c.startsWith("jp_csrf="))!.split(";")[0];
+  const csrfJson = (await csrfRes.json()) as { data: { csrfToken: string } };
+
+  const loginRes = await fetch(`${baseUrl}/auth/login`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Origin: "http://localhost:5173",
+      Cookie: preCookie,
+      "X-CSRF-Token": csrfJson.data.csrfToken,
+    },
+    body: JSON.stringify({ email, password: "Password123!" }),
+  });
+  assert.equal(loginRes.status, 200);
+  const sessionCookie = loginRes.headers.getSetCookie().find((c) => c.startsWith("jp_session="))!.split(";")[0];
+
+  const sessionCsrfRes = await fetch(`${baseUrl}/auth/csrf`, {
+    headers: { Cookie: sessionCookie },
+  });
+  assert.equal(sessionCsrfRes.status, 200);
+  const sessionCsrfJson = (await sessionCsrfRes.json()) as { data: { csrfToken: string } };
+
+  return { cookie: sessionCookie, csrfToken: sessionCsrfJson.data.csrfToken };
+}
+
+test("POST /reports/:id/decision returns 409 INVALID_CANONICAL_REPORT for invalid duplicate references", async () => {
+  const { server, baseUrl, reportsStore, catId, citizen, admin } = await setupServer();
+  try {
+    const session = await loginWithCsrf(baseUrl, admin.email);
+
+    const pendingReport = await reportsStore.createReport({
+      reporterId: citizen.id,
+      categoryId: catId,
+      title: "Laporan masih diajukan non-kanonis",
+      description: "Deskripsi lengkap minimal dua puluh karakter untuk laporan diajukan.",
+      occurredAt: new Date("2026-12-08T08:00:00Z"),
+      latitude: -7.291,
+      longitude: 112.798,
+      locationSource: "MANUAL",
+      locationConfirmed: true,
+      evidence: [{ storageKey: "private/can-1.jpg", mimeType: "image/jpeg", sizeBytes: 1024 }],
+    });
+
+    const targetReport = await reportsStore.createReport({
+      reporterId: citizen.id,
+      categoryId: catId,
+      title: "Laporan yang akan ditolak duplikat",
+      description: "Deskripsi lengkap minimal dua puluh karakter untuk laporan target.",
+      occurredAt: new Date("2026-12-08T08:10:00Z"),
+      latitude: -7.291,
+      longitude: 112.798,
+      locationSource: "MANUAL",
+      locationConfirmed: true,
+      evidence: [{ storageKey: "private/can-2.jpg", mimeType: "image/jpeg", sizeBytes: 1024 }],
+    });
+    await reportsStore.reviewReport(targetReport.id, admin.id);
+
+    const selfRefRes = await fetch(`${baseUrl}/reports/${targetReport.id}/decision`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "http://localhost:5173",
+        Cookie: session.cookie,
+        "X-CSRF-Token": session.csrfToken,
+      },
+      body: JSON.stringify({
+        decision: "TOLAK",
+        rejectionReason: "DUPLIKAT",
+        duplicateOfReportId: targetReport.id,
+      }),
+    });
+    assert.equal(selfRefRes.status, 409);
+    const selfRefJson = (await selfRefRes.json()) as { error: { code: string } };
+    assert.equal(selfRefJson.error.code, "INVALID_CANONICAL_REPORT");
+
+    const nonCanonicalRes = await fetch(`${baseUrl}/reports/${targetReport.id}/decision`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "http://localhost:5173",
+        Cookie: session.cookie,
+        "X-CSRF-Token": session.csrfToken,
+      },
+      body: JSON.stringify({
+        decision: "TOLAK",
+        rejectionReason: "DUPLIKAT",
+        duplicateOfReportId: pendingReport.id,
+      }),
+    });
+    assert.equal(nonCanonicalRes.status, 409);
+    const nonCanonicalJson = (await nonCanonicalRes.json()) as { error: { code: string } };
+    assert.equal(nonCanonicalJson.error.code, "INVALID_CANONICAL_REPORT");
+  } finally {
+    server.close();
+  }
+});
+
+test("POST /reports/:id/assign returns 409 ASSIGNMENT_CONFLICT on duplicate assignment and preserves TEAM_CAPACITY_EXCEEDED", async () => {
+  const { server, baseUrl, reportsStore, catId, teamId, citizen, admin } = await setupServer();
+  try {
+    const session = await loginWithCsrf(baseUrl, admin.email);
+    const secondTeamId = randomUUID();
+    reportsStore.teams.set(secondTeamId, {
+      id: secondTeamId,
+      name: "Tim Timur B",
+      isActive: true,
+      maxActiveAssignments: 2,
+    });
+
+    const r1 = await reportsStore.createReport({
+      reporterId: citizen.id,
+      categoryId: catId,
+      title: "Laporan terverifikasi pertama untuk penugasan",
+      description: "Deskripsi lengkap minimal dua puluh karakter untuk penugasan pertama.",
+      occurredAt: new Date("2026-12-08T08:00:00Z"),
+      latitude: -7.291,
+      longitude: 112.798,
+      locationSource: "MANUAL",
+      locationConfirmed: true,
+      evidence: [{ storageKey: "private/asg-1.jpg", mimeType: "image/jpeg", sizeBytes: 1024 }],
+    });
+    await reportsStore.reviewReport(r1.id, admin.id);
+    await reportsStore.decideReport(r1.id, admin.id, { decision: "TERIMA", publishLocation: true });
+
+    const r2 = await reportsStore.createReport({
+      reporterId: citizen.id,
+      categoryId: catId,
+      title: "Laporan terverifikasi kedua untuk uji kapasitas",
+      description: "Deskripsi lengkap minimal dua puluh karakter untuk penugasan kedua.",
+      occurredAt: new Date("2026-12-08T08:05:00Z"),
+      latitude: -7.292,
+      longitude: 112.799,
+      locationSource: "MANUAL",
+      locationConfirmed: true,
+      evidence: [{ storageKey: "private/asg-2.jpg", mimeType: "image/jpeg", sizeBytes: 1024 }],
+    });
+    await reportsStore.reviewReport(r2.id, admin.id);
+    await reportsStore.decideReport(r2.id, admin.id, { decision: "TERIMA", publishLocation: true });
+
+    const firstAssignRes = await fetch(`${baseUrl}/reports/${r1.id}/assign`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "http://localhost:5173",
+        Cookie: session.cookie,
+        "X-CSRF-Token": session.csrfToken,
+      },
+      body: JSON.stringify({ teamIds: [teamId], note: "Penugasan awal" }),
+    });
+    assert.equal(firstAssignRes.status, 200);
+
+    const conflictAssignRes = await fetch(`${baseUrl}/reports/${r1.id}/assign`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "http://localhost:5173",
+        Cookie: session.cookie,
+        "X-CSRF-Token": session.csrfToken,
+      },
+      body: JSON.stringify({ teamIds: [secondTeamId], note: "Penugasan ulang" }),
+    });
+    assert.equal(conflictAssignRes.status, 409);
+    const conflictJson = (await conflictAssignRes.json()) as { error: { code: string } };
+    assert.equal(conflictJson.error.code, "ASSIGNMENT_CONFLICT");
+
+    const capacityRes = await fetch(`${baseUrl}/reports/${r2.id}/assign`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "http://localhost:5173",
+        Cookie: session.cookie,
+        "X-CSRF-Token": session.csrfToken,
+      },
+      body: JSON.stringify({ teamIds: [teamId], note: "Melebihi kapasitas" }),
+    });
+    assert.equal(capacityRes.status, 409);
+    const capacityJson = (await capacityRes.json()) as { error: { code: string } };
+    assert.equal(capacityJson.error.code, "TEAM_CAPACITY_EXCEEDED");
+  } finally {
+    server.close();
+  }
+});
+
+test("reports PostgreSQL test guard fails closed on partial, pooler, or mismatched database configuration", () => {
+  assert.deepEqual(validateReportsPostgresEnv({}), { enabled: false });
+
+  assert.throws(
+    () =>
+      validateReportsPostgresEnv({
+        REPORTS_TEST_DATABASE_URL: "postgresql://user:pass@ep-test.ap-southeast-1.aws.neon.tech/neondb_test",
+      }),
+    /incomplete/,
+  );
+
+  assert.throws(
+    () =>
+      validateReportsPostgresEnv({
+        REPORTS_TEST_DATABASE_URL: "postgresql://user:pass@ep-test-pooler.ap-southeast-1.aws.neon.tech/neondb_test",
+        REPORTS_TEST_BRANCH_ID: "br-test-123",
+        REPORTS_ALLOW_DB_WRITES: "1",
+        DATABASE_URL: "postgresql://user:pass@ep-test.ap-southeast-1.aws.neon.tech/neondb_test",
+      }),
+    /pooler/,
+  );
+
+  assert.throws(
+    () =>
+      validateReportsPostgresEnv({
+        REPORTS_TEST_DATABASE_URL: "postgresql://user:pass@ep-test.ap-southeast-1.aws.neon.tech/neondb_test",
+        REPORTS_TEST_BRANCH_ID: "br-test-123",
+        REPORTS_ALLOW_DB_WRITES: "1",
+        DATABASE_URL: "postgresql://user:pass@ep-prod.ap-southeast-1.aws.neon.tech/neondb_prod",
+      }),
+    /mismatch/,
+  );
 });

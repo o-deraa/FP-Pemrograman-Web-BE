@@ -489,7 +489,7 @@ export class PrismaReportsStore implements ReportsStore {
         if (input.duplicateOfReportId === id) {
           throw new ReportConflict(
             "Laporan tidak boleh merujuk dirinya sendiri sebagai duplikat.",
-            ERROR_CODES.INVALID_DUPLICATE_REFERENCE,
+            "INVALID_CANONICAL_REPORT",
           );
         }
         const canonical = input.duplicateOfReportId
@@ -502,7 +502,7 @@ export class PrismaReportsStore implements ReportsStore {
         ) {
           throw new ReportConflict(
             "Laporan rujukan kanonis tidak valid atau belum terverifikasi.",
-            ERROR_CODES.INVALID_DUPLICATE_REFERENCE,
+            "INVALID_CANONICAL_REPORT",
           );
         }
         duplicateOfReportId = canonical.id;
