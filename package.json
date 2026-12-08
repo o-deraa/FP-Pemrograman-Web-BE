@@ -19,16 +19,20 @@
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.850.0",
+    "@aws-sdk/s3-request-presigner": "^3.1186.0",
     "@prisma/adapter-pg": "7.10.1",
     "@prisma/client": "7.10.1",
     "argon2": "^0.44.0",
+    "busboy": "^1.6.0",
     "cors": "^2.8.5",
     "dotenv": "^17.0.0",
     "express": "^5.1.0",
     "jose": "^6.2.19",
-    "pg": "^8.16.0"
+    "pg": "^8.16.0",
+    "sharp": "^0.35.6"
   },
   "devDependencies": {
+    "@types/busboy": "^1.5.5",
     "@types/cors": "^2.8.0",
     "@types/express": "^5.0.0",
     "@types/node": "^24.0.0",
