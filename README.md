@@ -43,6 +43,16 @@ curl 'http://localhost:3000/api/v1/attendants?code=JKS-DEMO'
 4. Semua auth response `no-store`. FE hanya boleh memiliki satu permintaan `GET /auth/csrf` aktif untuk konteks sesi yang sama; dua GET paralel merotasi hash sehingga respons yang datang lebih awal bisa kedaluwarsa. Setelah login, ambil token sesi baru; setelah logout, panggil GET lagi untuk token pra-auth baru. State CSRF disimpan sebagai hash SHA-256 pada PostgreSQL; cleanup expired berjalan dalam batch maksimal 100 baris per tabel per menit, tetapi validasi expiry tidak bergantung pada cleanup. Middleware `requireSession`, `requireSessionCsrf`, dan `requireRole` tersedia bagi modul BE berikutnya. Origin tetap diverifikasi server-side; CORS tidak menggantikannya.
 5. Rate limit awal memakai PostgreSQL bersama antar instance dengan fixed window sejak request pertama: login 10 kegagalan per email ternormalisasi/15 menit dan 30 percobaan per IP/15 menit, register 5 permintaan per IP/jam, CSRF GET 60 permintaan per IP/menit. Kuota akun dan IP terpisah; request ke-31/6/61 ditolak, sedangkan kegagalan kata sandi ke-10 diblokir. Semua percobaan login, termasuk berhasil atau CSRF tidak valid, menghitung kuota IP; register dan CSRF menghitung request termasuk yang tidak valid. Respons `429 RATE_LIMITED` membawa `Retry-After`, gangguan store menghasilkan 503. Key bucket adalah HMAC, bukan IP/email plaintext. Default Express tidak percaya proxy: atur `TRUSTED_PROXY_CIDRS` hanya ke CIDR ingress yang benar-benar tepercaya dan yang mengganti X-Forwarded-For; jika tidak diatur, semua pengguna di belakang proxy berbagi IP proxy.
 
+## CI dan quality gate `main`
+
+`main` dilindungi Ruleset `Protect main` (ID `28859641`). Setiap perubahan wajib melalui Pull Request dan required check **`Backend quality gates`** harus lulus sebelum merge; branch PR juga harus up-to-date dengan `main`. Tidak ada bypass untuk agent maupun admin, dan review/merge tetap manual oleh ketua.
+
+Workflow `.github/workflows/backend-ci.yml` menjalankan `npm ci` → `prisma generate` → `npm run typecheck` → `npm test` (suite default) → `prisma validate` → `npx --yes @redocly/cli@2.87.0 lint docs/openapi.yaml`, memakai Node.js 24 sesuai `engines`.
+
+Suite integrasi PostgreSQL nyata (`tests/master-postgres.test.ts`) tidak berjalan di CI karena bersifat opt-in. Jalankan hanya pada database testing terisolasi dengan `P5C2_TEST_DATABASE_URL`, `P5C2_TEST_BRANCH_ID`, dan `P5C2_ALLOW_DB_WRITES=1`. Laporkan hasil suite default dan hasil suite PostgreSQL secara terpisah; status `SKIPPED` bukan `PASS`.
+
+Perubahan Ruleset atau repository settings memerlukan izin eksplisit.
+
 ## Catatan penting
 - `npm install` membuat `package-lock.json`. **Commit lockfile** setelah instalasi benar-benar berhasil; jangan merekayasa lockfile.
 - npm 12 memblokir install-script dependency secara default. `package.json` memuat `allowScripts` untuk `prisma`, `@prisma/engines`, `esbuild`, dan `argon2`; review ulang jika versi dependency berubah.
