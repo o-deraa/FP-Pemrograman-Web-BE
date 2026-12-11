@@ -620,8 +620,10 @@ paths:
       description: |
         Mengubah nama, status, dan/atau catatan alamat. `code`, `latitude`, dan `longitude` tidak dapat
         diubah lewat PATCH sesuai kontrak P2. Menonaktifkan dengan `status: NONAKTIF` tidak menghapus
-        baris dan tidak merusak riwayat laporan maupun penempatan. `addressNote: null` mengosongkan
-        catatan. `id` yang tidak valid menghasilkan 400 VALIDATION_ERROR; entitas yang tidak ada
+        baris dan tidak merusak riwayat laporan maupun penempatan. Properti `addressNote` yang tidak
+        dikirim berarti tidak berubah; `addressNote: null` mengosongkan catatan; string kosong atau
+        whitespace saja di-trim menjadi string kosong sehingga tampil sebagai catatan kosong.
+        `id` yang tidak valid menghasilkan 400 VALIDATION_ERROR; entitas yang tidak ada
         menghasilkan 404 NOT_FOUND. Setiap mutasi menulis tepat satu AuditLog dalam transaksi yang sama
         dengan perubahan entitas. Kegagalan tak terduga menghasilkan 500 INTERNAL_ERROR; gangguan
         database teridentifikasi menghasilkan 503 DATABASE_UNAVAILABLE.
@@ -643,8 +645,11 @@ paths:
                 status:
                   $ref: '#/components/schemas/LocationStatus'
                 addressNote:
-                  type: string
+                  type:
+                  - string
+                  - 'null'
                   maxLength: 500
+                  description: Null mengosongkan catatan; properti yang tidak dikirim tidak mengubah nilainya.
       responses:
         '200':
           description: Success
@@ -3087,6 +3092,7 @@ components:
       - name
       - isActive
       - maxActiveAssignments
+      - activeAssignmentCount
       properties:
         id:
           $ref: '#/components/schemas/Id'
@@ -3100,6 +3106,7 @@ components:
         activeAssignmentCount:
           type: integer
           minimum: 0
+          description: Jumlah penugasan aktif saat ini. Selalu dikirim, bernilai 0 bila tim tidak punya penugasan aktif.
     ReportSummaryFields:
       type: object
       description: Shared listing fields. Public responses omit identity, raw evidence and private location.
