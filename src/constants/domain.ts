@@ -49,6 +49,18 @@ export const DEFAULTS = {
   dashboardPollingIntervalMs: 30_000,
 } as const;
 
+/**
+ * Kebijakan sesi. Sesi admin berlaku 60 menit (dinaikkan dari 15 menit atas
+ * permintaan ketua, DEC-017). Jendela rate limit dan lockout tetap 15 menit dan
+ * tidak ikut berubah.
+ */
+export const SESSION_TTL_MS = 60 * 60 * 1000;
+export const SESSION_COOKIE_MAX_AGE_SECONDS = SESSION_TTL_MS / 1000;
+/** Nilai `maxTokenAge` untuk verifikasi JWT; harus sejalan dengan SESSION_TTL_MS. */
+export const SESSION_TOKEN_MAX_AGE = "60m";
+/** Jendela rate limit login dan lockout akun, tidak terkait umur sesi. */
+export const RATE_LIMIT_WINDOW_MS = 900_000;
+
 export const ERROR_CODES = {
   VALIDATION: "VALIDATION_ERROR",
   UNAUTHENTICATED: "UNAUTHENTICATED",

@@ -145,7 +145,7 @@ Kunci: FK, indeks lokasi/status/waktu, unique ID/kode jukir, nomor KTA, kode lap
 ## 11. API dan kontrak global
 - **Sumber kontrak kanonis:** `docs/openapi.yaml` (OpenAPI 3.1.1); cookie/CSRF dan lokasi sudah diselaraskan pada P2 sebagai kontrak rencana, belum diimplementasikan pada runtime.
 - Prefix: `/api/v1`.
-- Keputusan P2 auth: JWT hanya dalam cookie HttpOnly `jp_session`, `Path=/api/v1`, `SameSite=Lax`, `Secure` pada HTTPS production, TTL 15 menit (`JWT_EXPIRES_IN=15m`). Browser tidak menyimpan token di localStorage atau mengirim Bearer header. Gunakan same-origin `/api/v1`; logout menghapus cookie.
+- Keputusan P2 auth: JWT hanya dalam cookie HttpOnly `jp_session`, `Path=/api/v1`, `SameSite=Lax`, `Secure` pada HTTPS production, umur sesi 60 menit (`JWT_EXPIRES_IN=60m`, DEC-017). Browser tidak menyimpan token di localStorage atau mengirim Bearer header. Gunakan same-origin `/api/v1`; logout menghapus cookie.
 - `GET /api/v1/auth/csrf` menyediakan token JSON. Setiap mutasi (termasuk register, login, logout, dan multipart) wajib header `X-CSRF-Token`; token pra-autentikasi digunakan untuk register/login, token terikat sesi untuk mutasi setelah login. Refresh token CSRF sesudah login/pergantian sesi; tangani penolakan CSRF tanpa mengulang mutasi secara otomatis.
 - OpenAPI P2 mendeskripsikan alur cookie/CSRF; perubahan schema dan implementasi adalah pekerjaan berikutnya, bukan perilaku endpoint yang sudah berjalan.
 - Respons sukses: `{ "data": ... }`, daftar `{ "data": [...], "meta": {"pagination": {...}}}`.

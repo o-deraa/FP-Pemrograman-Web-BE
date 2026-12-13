@@ -243,3 +243,22 @@ test("role middleware rejects a valid non-admin session", async () => {
   const session = login.headers.get("set-cookie")!.split(";")[0];
   assert.equal((await fetch(url("/private"), { headers: { cookie: session } })).status, 403);
 });
+
+test("session lifetime is 60 minutes (DEC-017)", async () => {
+  const secret = "00112233445566778899aabbccddeeff".repeat(2);
+  assert.equal(requireAuthConfig({ JWT_SECRET: secret, APP_ORIGIN: "http://localhost:5173", JWT_EXPIRES_IN: "60m" }).secret.length, 32);
+  assert.throws(() => requireAuthConfig({ JWT_SECRET: secret, APP_ORIGIN: "http://localhost:5173", JWT_EXPIRES_IN: "15m" }), /JWT_EXPIRES_IN/);
+
+  const user: UserRecord = { id: "ttl-user", name: "TTL Test", email: "ttl@example.test", role: "ADMIN", passwordHash: await argon2.hash("test-password") };
+  users.set(user.id, user);
+  const challenge = await csrf();
+  const before = Date.now();
+  const login = await post("login", challenge.cookie, challenge.token, { email: user.email, password: "test-password" });
+  assert.equal(login.status, 200);
+
+  // Cookie and body must both carry the 60 minute window, not the old 15 minute one.
+  assert.match(login.headers.get("set-cookie") ?? "", /jp_session=.*Max-Age=3600/);
+  const expiresAt = Date.parse((await login.json()).data.expiresAt as string);
+  const minutes = (expiresAt - before) / 60_000;
+  assert.ok(minutes > 59 && minutes < 61, `session should last about 60 minutes, got ${minutes}`);
+});

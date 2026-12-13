@@ -96,7 +96,7 @@ export function requireAuthConfig(values: { JWT_SECRET?: string; APP_ORIGIN?: st
     : raw && /^[A-Za-z0-9_-]+={0,2}$/.test(raw) && raw.length % 4 !== 1
       ? Buffer.from(raw, "base64url") : Buffer.alloc(0);
   if (secret.length < 32 || !secret.some(byte => byte !== secret[0])) throw new Error("JWT_SECRET harus berupa minimal 32 byte acak dalam hex/base64url.");
-  if (values.JWT_EXPIRES_IN && values.JWT_EXPIRES_IN !== "15m") throw new Error("JWT_EXPIRES_IN harus 15m.");
+  if (values.JWT_EXPIRES_IN && values.JWT_EXPIRES_IN !== "60m") throw new Error("JWT_EXPIRES_IN harus 60m.");
   const origin = clean(values.APP_ORIGIN) ?? (values.NODE_ENV === "production" ? undefined : "http://localhost:5173");
   if (!origin) throw new Error("APP_ORIGIN harus diatur pada production.");
   let parsed: URL;

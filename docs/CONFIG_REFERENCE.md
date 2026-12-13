@@ -14,7 +14,7 @@
 | BE | `JWT_SECRET` | `<strong-random-secret>` | Wajib saat backend auth dijalankan; minimal 32 byte acak dalam hex/base64url, hanya .env lokal/secret manager. Secret berbeda untuk dev dan production. |
 | BE | `APP_ORIGIN` | `http://localhost:5173` | Origin FE tepercaya untuk mutasi; wajib HTTPS eksplisit di production, tidak diambil dari Host/X-Forwarded-Host. |
 | BE | `TRUSTED_PROXY_CIDRS` | kosong | Opsional; daftar CIDR ingress yang boleh menentukan IP klien lewat X-Forwarded-For. Kosong berarti header forwarded diabaikan. `/0` dan entri non-CIDR ditolak saat start. |
-| BE | `JWT_EXPIRES_IN` | `15m` | TTL JWT dalam cookie `jp_session`; nilai lain ditolak. |
+| BE | `JWT_EXPIRES_IN` | `60m` | Umur sesi JWT dalam cookie `jp_session` (DEC-017); nilai lain ditolak. |
 | BE | `NODE_ENV` | `development` | Konfigurasi runtime. |
 | BE | `ENABLE_DEV_ENDPOINTS` | `false` | Endpoint `/dev/*` hanya aktif jika `NODE_ENV` bukan production dan nilai ini `true`. |
 | BE | `UPLOAD_PROVIDER` | `neon_object_storage` | Provider final persistent photos, bucket private. |
@@ -27,7 +27,7 @@
 | BE | `MAX_IMAGE_BYTES` | `10485760` | 10 MiB/file input sebelum pemrosesan; validasi server. |
 | BE | `MAX_REPORT_IMAGES` | `3` | Batas jumlah foto per laporan. |
 
-Keputusan sesi P2 kini diimplementasikan pada P4: cookie `jp_session` HttpOnly, `Path=/api/v1`, `SameSite=Lax`, `Secure` wajib pada HTTPS production; logout menghapus cookie pada path yang sama dan merevokasi row `AuthSession` di PostgreSQL. Semua mutasi (register/login/logout termasuk) memerlukan `X-CSRF-Token` dari `GET /api/v1/auth/csrf`: token pra-login untuk register/login, terikat sesi setelah login. FE memakai same-origin `/api/v1`, tanpa localStorage/Bearer. `JWT_SECRET` wajib valid saat backend start. Token CSRF acak direspons JSON; cookie jp_csrf HttpOnly hanya menyimpan ID pre-session acak. Server menyimpan hash token terikat ID pre-session atau JWT jti pada tabel `PreAuthCsrf`/`AuthSession` dengan expiry 15 menit, rotasi lewat GET, dan invalidasi saat login/logout. Cleanup expired bounded oleh `src/modules/auth/cleanup.ts`; expiry tetap diperiksa pada request. FE mengambil token baru setelah login sebelum mutasi lain.
+Keputusan sesi P2 kini diimplementasikan pada P4: cookie `jp_session` HttpOnly, `Path=/api/v1`, `SameSite=Lax`, `Secure` wajib pada HTTPS production; logout menghapus cookie pada path yang sama dan merevokasi row `AuthSession` di PostgreSQL. Semua mutasi (register/login/logout termasuk) memerlukan `X-CSRF-Token` dari `GET /api/v1/auth/csrf`: token pra-login untuk register/login, terikat sesi setelah login. FE memakai same-origin `/api/v1`, tanpa localStorage/Bearer. `JWT_SECRET` wajib valid saat backend start. Token CSRF acak direspons JSON; cookie jp_csrf HttpOnly hanya menyimpan ID pre-session acak. Server menyimpan hash token terikat ID pre-session atau JWT jti pada tabel `PreAuthCsrf`/`AuthSession` dengan expiry 60 menit (sama dengan umur sesi, DEC-017), rotasi lewat GET, dan invalidasi saat login/logout. Cleanup expired bounded oleh `src/modules/auth/cleanup.ts`; expiry tetap diperiksa pada request. FE mengambil token baru setelah login sebelum mutasi lain.
 
 `STORAGE_S3_*` adalah nama kanonis. Backend juga menerima alias `AWS_ENDPOINT_URL_S3`, `AWS_REGION`, `S3_BUCKET`, `AWS_ACCESS_KEY_ID`, dan `AWS_SECRET_ACCESS_KEY` dari Neon.
 

@@ -52,7 +52,7 @@ paths:
       tags:
       - auth
       summary: Ambil token CSRF untuk sesi saat ini atau pra-auth
-      description: Tanpa jp_session, server membuat pre-session acak pada cookie jp_csrf (opaque ID; HttpOnly Path=/api/v1 SameSite=Lax Max-Age=900, Secure pada HTTPS production) dan menyimpan hash token CSRF acak yang terikat pada ID itu dalam store server bersama dengan expiry 15 menit. Dengan sesi valid, simpan hash token yang terikat pada JWT jti sesi di store server sampai JWT kedaluwarsa. GET ini merotasi token pada konteks yang sama dan mengembalikan token mentah hanya di JSON, bukan cookie; token lama langsung invalid. Store harus bersama lintas instance, tidak menyimpan token mentah dan kedaluwarsa secara otomatis. Tanpa cookie autentikasi endpoint ini tetap bekerja. Respons no-store.
+      description: Tanpa jp_session, server membuat pre-session acak pada cookie jp_csrf (opaque ID; HttpOnly Path=/api/v1 SameSite=Lax Max-Age=3600, Secure pada HTTPS production) dan menyimpan hash token CSRF acak yang terikat pada ID itu dalam store server bersama dengan expiry 60 menit. Dengan sesi valid, simpan hash token yang terikat pada JWT jti sesi di store server sampai JWT kedaluwarsa. GET ini merotasi token pada konteks yang sama dan mengembalikan token mentah hanya di JSON, bukan cookie; token lama langsung invalid. Store harus bersama lintas instance, tidak menyimpan token mentah dan kedaluwarsa secara otomatis. Tanpa cookie autentikasi endpoint ini tetap bekerja. Respons no-store.
       security: []
       responses:
         '200':
@@ -63,7 +63,7 @@ paths:
                 type: string
                 const: no-store
             Set-Cookie:
-              description: jp_csrf=<opaque pre-session ID>; HttpOnly; Path=/api/v1; SameSite=Lax; Max-Age=900; Secure pada HTTPS production. Tidak dikirim jika sesi sudah aktif.
+              description: jp_csrf=<opaque pre-session ID>; HttpOnly; Path=/api/v1; SameSite=Lax; Max-Age=3600; Secure pada HTTPS production. Tidak dikirim jika sesi sudah aktif.
               schema:
                 type: string
           content:
@@ -173,7 +173,7 @@ paths:
           description: Session created
           headers:
             Set-Cookie:
-              description: jp_session=<opaque JWT>; HttpOnly; Path=/api/v1; SameSite=Lax; Max-Age=900; Secure pada HTTPS production. Expires setelah 15 menit; jangan simpan JWT di browser storage.
+              description: jp_session=<opaque JWT>; HttpOnly; Path=/api/v1; SameSite=Lax; Max-Age=3600; Secure pada HTTPS production. Expires setelah 60 menit; jangan simpan JWT di browser storage.
               schema:
                 type: string
           content:
