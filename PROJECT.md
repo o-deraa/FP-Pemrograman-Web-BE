@@ -199,7 +199,7 @@ Enum `locationSource`: `CAMERA_GPS`, `PHOTO_EXIF`, `DEVICE_GPS`, `MANUAL`.
 
 ### 4.4 Authentication, CSRF, authorization
 
-- Cookie sesi `jp_session`: JWT HS256, HttpOnly, SameSite=Lax, Path `/api/v1`, Secure pada HTTPS production; sesi 15 menit.
+- Cookie sesi `jp_session`: JWT HS256, HttpOnly, SameSite=Lax, Path `/api/v1`, Secure pada HTTPS production; sesi 60 menit (DEC-017).
 - CSRF token diperoleh dengan `GET /api/v1/auth/csrf` (JSON), dikirim via `X-CSRF-Token` untuk seluruh mutasi, termasuk login/register/logout; tidak membaca HttpOnly cookie.
 - Pada akhir P4 dilaporkan store `PreAuthCsrf`, `AuthSession`, dan `RateLimitBucket` di PostgreSQL. Logout mencabut sesi; tidak cukup hanya menghapus cookie.
 - FE **harus** menduplikasi permintaan `/auth/csrf` (*single-flight*) agar rotasi tidak membuat token sebelumnya stale; peroleh token baru setelah login/logout sesuai perilaku API.

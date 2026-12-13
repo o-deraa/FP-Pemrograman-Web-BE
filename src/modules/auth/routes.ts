@@ -4,8 +4,10 @@ import { SignJWT, jwtVerify, errors } from "jose";
 import argon2 from "argon2";
 import { prismaAuthStore, type AuthStore, type SessionRecord, type UserRecord } from "./store";
 import { prismaRateLimitStore, rateKey, type RateLimitStore, type RateBucket } from "./rate-limit";
+import {
+  RATE_LIMIT_WINDOW_MS, SESSION_COOKIE_MAX_AGE_SECONDS, SESSION_TOKEN_MAX_AGE, SESSION_TTL_MS,
+} from "../../constants/domain";
 
-const ttl = 900_000;
 const token = () => randomBytes(32).toString("hex");
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 const validToken = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
@@ -50,13 +52,13 @@ function csrfHeader(req: Request): string | null {
   const value = req.headers["x-csrf-token"];
   return validToken(value) ? value : null;
 }
-function cookieHeader(name: string, value: string, config: AuthConfig, maxAge = 900) {
+function cookieHeader(name: string, value: string, config: AuthConfig, maxAge = SESSION_COOKIE_MAX_AGE_SECONDS) {
   return `${name}=${value}; HttpOnly; Path=/api/v1; SameSite=Lax; Max-Age=${maxAge}${config.secure ? "; Secure" : ""}`;
 }
 async function activeSession(value: string | undefined, store: AuthStore, config: AuthConfig): Promise<SessionRecord | null> {
   if (!value || value.length > 2048) return null;
   try {
-    const { payload } = await jwtVerify(value, config.secret, { algorithms: ["HS256"], issuer: "jaga-parkir", audience: "jaga-parkir-api", maxTokenAge: "15m" });
+    const { payload } = await jwtVerify(value, config.secret, { algorithms: ["HS256"], issuer: "jaga-parkir", audience: "jaga-parkir-api", maxTokenAge: SESSION_TOKEN_MAX_AGE });
     if (typeof payload.sub !== "string" || !validToken(payload.jti)) return null;
     const row = await store.getSession(digest(payload.jti));
     return row && row.userId === payload.sub && !row.revokedAt && row.expiresAt > new Date() ? row : null;
@@ -94,7 +96,7 @@ export function createAuthRouter(store: AuthStore = prismaAuthStore, config: Aut
       res.json({ data: { csrfToken: nextToken } }); return;
     }
     let id = parsed.pre && validToken(parsed.pre) ? parsed.pre : token();
-    const expiresAt = new Date(Date.now() + ttl);
+    const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
     if (parsed.pre && validToken(parsed.pre)) {
       const previous = await store.getPre(digest(id));
       if (!previous || previous.expiresAt <= new Date() || !await store.rotatePre(digest(id), digest(nextToken), expiresAt, new Date())) id = token();
@@ -141,7 +143,7 @@ export function createAuthRouter(store: AuthStore = prismaAuthStore, config: Aut
     }
   }));
   router.post("/login", handle(async (req, res) => {
-    if (!await reserveIp(req, res, "login-ip", ttl, 30)) return;
+    if (!await reserveIp(req, res, "login-ip", RATE_LIMIT_WINDOW_MS, 30)) return;
     const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
     const accountKey = email && email.length <= 254 ? rateKey(config.secret, "login-account", email) : null;
     const ctx = await context(req, res); if (!ctx) return;
@@ -156,11 +158,11 @@ export function createAuthRouter(store: AuthStore = prismaAuthStore, config: Aut
       const knownHash = "$argon2id$v=19$m=65536,t=3,p=4$MDEyMzQ1Njc4OWFiY2RlZg$wrYtLBO6WVEzsKzg56BzTeDGYOX4XjeG3kQttOkLw1M";
       if (!await argon2.verify(user?.passwordHash ?? knownHash, password) || !user) {
         const failedAt = new Date();
-        const bucket = await rateStore.increment(accountKey!, failedAt, ttl, 10);
+        const bucket = await rateStore.increment(accountKey!, failedAt, RATE_LIMIT_WINDOW_MS, 10);
         return bucket.count >= 10 ? { kind: "limited" as const, bucket, now: failedAt } : { kind: "invalid" as const };
       }
       const jti = token();
-      const expiresAt = new Date(Date.now() + ttl);
+      const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
       if (!await store.login(digest(ctx.parsed.pre!), digest(ctx.csrf), new Date(), { jtiHash: digest(jti), userId: user.id, expiresAt })) {
         return { kind: "csrf" as const };
       }

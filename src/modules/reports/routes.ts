@@ -74,7 +74,7 @@ async function resolveOptionalViewer(
       algorithms: ["HS256"],
       issuer: "jaga-parkir",
       audience: "jaga-parkir-api",
-      maxTokenAge: "15m",
+      maxTokenAge: "60m",
     });
     if (typeof payload.sub !== "string" || typeof payload.jti !== "string") return null;
     const session = await authStore.getSession(digest(payload.jti));

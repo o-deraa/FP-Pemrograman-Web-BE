@@ -1,6 +1,6 @@
 # Jaga Parkir Backend — Neon-ready bootstrap v0.3
 
-**Status P4 (merged):** Autentikasi backend sudah tersedia - JWT di cookie HttpOnly `jp_session` (15 menit), CSRF pre-auth dan sesi, revokasi sesi di PostgreSQL, serta rate limiting bersama. Migration `20261205_p4_auth_state` dan `20261205_p4_auth_rate_limit` sudah diterapkan. CRUD laporan, upload foto, workflow/admin, dan dashboard **belum** diimplementasikan. Aplikasi **belum** production-ready (lihat bagian risiko deployment).
+**Status P4 (merged):** Autentikasi backend sudah tersedia - JWT di cookie HttpOnly `jp_session` (60 menit, DEC-017), CSRF pre-auth dan sesi, revokasi sesi di PostgreSQL, serta rate limiting bersama. Migration `20261205_p4_auth_state` dan `20261205_p4_auth_rate_limit` sudah diterapkan. CRUD laporan, upload foto, workflow/admin, dan dashboard **belum** diimplementasikan. Aplikasi **belum** production-ready (lihat bagian risiko deployment).
 
 ## Prasyarat
 - Node.js 24 LTS dan npm; Internet untuk `npm install`
@@ -12,7 +12,7 @@
 3. Neon Console > **Connect > Storage**: buat/pilih **private** bucket, isi `STORAGE_S3_ENDPOINT`, `STORAGE_S3_REGION`, `STORAGE_S3_BUCKET`, `STORAGE_S3_ACCESS_KEY_ID`, `STORAGE_S3_SECRET_ACCESS_KEY`. Alias `AWS_*`/`S3_BUCKET` dari Neon juga diterima.
 4. Jangan mengirim `.env` ke grup/chat atau commit file tersebut. Storage credential harus memiliki scope `storage:read` & `storage:write` untuk tes PUT/GET/DELETE.
 5. Jika butuh seed pada target development yang disetujui, set `ALLOW_DEMO_SEED=yes` saat menjalankan perintah. `DEMO_SEED_PASSWORD` opsional (minimal 12 karakter); tanpa itu akun fixture mendapat password acak yang tidak diketahui. Seed menolak project/branch/database selain target P3 yang diverifikasi.
-6. P4 auth: isi `JWT_SECRET` hanya di `.env` lokal atau secret manager, minimal 32 byte acak dalam hex/base64url (contoh aman: hasil generator kriptografis, jangan salin contoh ini menjadi secret). Tetapkan `APP_ORIGIN` pada origin aplikasi yang tepat (`http://localhost:5173` saat Vite dev proxy; HTTPS wajib di production). `JWT_EXPIRES_IN` harus `15m`. Gunakan secret berbeda di development dan production; backend gagal start jika tidak valid.
+6. P4 auth: isi `JWT_SECRET` hanya di `.env` lokal atau secret manager, minimal 32 byte acak dalam hex/base64url (contoh aman: hasil generator kriptografis, jangan salin contoh ini menjadi secret). Tetapkan `APP_ORIGIN` pada origin aplikasi yang tepat (`http://localhost:5173` saat Vite dev proxy; HTTPS wajib di production). `JWT_EXPIRES_IN` harus `60m`. Gunakan secret berbeda di development dan production; backend gagal start jika tidak valid.
 7. Endpoint `/api/v1/dev/neon-status` nonaktif secara default. Set `ENABLE_DEV_ENDPOINTS=true` hanya di development; endpoint tetap 404 di production.
 
 ## Perintah (jalankan dari repo BE)
