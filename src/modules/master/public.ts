@@ -18,6 +18,9 @@ export type PublicLocationView = {
   code: string;
   name: string;
   status: LocationStatus;
+  /** Canonical point of the registered location; already public via the report map. */
+  latitude: number;
+  longitude: number;
 };
 
 export type PublicLocationSummaryView = {
@@ -52,6 +55,8 @@ export function toPublicLocationView(location: LocationRecord): PublicLocationVi
     code: location.code,
     name: location.name,
     status: location.status,
+    latitude: location.latitude,
+    longitude: location.longitude,
   };
 }
 

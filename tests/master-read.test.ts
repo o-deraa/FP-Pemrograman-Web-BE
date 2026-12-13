@@ -171,7 +171,9 @@ test("anonymous parking location list returns only active, published rows in the
   // LP-002 is NONAKTIF and the QA fixture is unpublished, so only LP-001 remains.
   assert.equal(body.data.length, 1);
   assert.deepEqual(body.meta.pagination, { page: 1, limit: 10, total: 1, totalPages: 1 });
-  assert.deepEqual(Object.keys(body.data[0]).sort(), ["code", "id", "name", "status"]);
+  assert.deepEqual(Object.keys(body.data[0]).sort(), [
+    "code", "id", "latitude", "longitude", "name", "status",
+  ]);
   assert.equal(body.data[0].id, LOCATION_A);
   assert.equal(JSON.stringify(body).includes("QA-Ode"), false);
 });
@@ -234,7 +236,9 @@ test("location detail returns the row, 404 for unknown, 400 for malformed ids", 
   assert.equal(found.status, 200);
   const foundBody = await found.json();
   assert.equal(foundBody.data.code, "LP-001");
-  assert.deepEqual(Object.keys(foundBody.data).sort(), ["code", "id", "name", "status"]);
+  assert.deepEqual(Object.keys(foundBody.data).sort(), [
+    "code", "id", "latitude", "longitude", "name", "status",
+  ]);
 
   // An inactive location is not a public record, so it is reported exactly like a missing one.
   const inactive = await get(`/api/v1/parking-locations/${LOCATION_B}`);

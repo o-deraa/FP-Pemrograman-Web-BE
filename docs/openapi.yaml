@@ -3062,8 +3062,8 @@ components:
     PublicParkingLocation:
       type: object
       additionalProperties: false
-      description: Bentuk anonim untuk lokasi parkir. Hanya id, code, name, dan status; koordinat, addressNote, sourceType, dan isPublic tidak diekspos.
-      required: [id, code, name, status]
+      description: Bentuk anonim untuk lokasi parkir. Hanya id, code, name, status, dan titik kanonis lokasi (latitude/longitude) yang sudah tampil publik pada peta laporan; addressNote, sourceType, dan isPublic tidak diekspos.
+      required: [id, code, name, status, latitude, longitude]
       properties:
         id:
           $ref: '#/components/schemas/Id'
@@ -3073,6 +3073,14 @@ components:
           type: string
         status:
           $ref: '#/components/schemas/LocationStatus'
+        latitude:
+          type: number
+          format: double
+          example: -7.2575
+        longitude:
+          type: number
+          format: double
+          example: 112.7521
     AttendantLocationSummary:
       type: object
       required:
