@@ -8,6 +8,7 @@ import { createMasterRouter } from "../src/modules/master";
 import type { MasterStore } from "../src/modules/master/store";
 import type { AuthStore } from "../src/modules/auth/store";
 import { notImplementedHistory, notImplementedWrites } from "./support/master-fakes";
+import { createMemoryRateStore } from "./support/rate-store";
 
 // ---------------------------------------------------------------- pagination
 
@@ -192,7 +193,9 @@ const authConfig = { secret: Buffer.alloc(32, 5), origin: "http://localhost:5173
 
 function serverWith(store: MasterStore) {
   const app = express();
-  app.use("/api/v1", createMasterRouter({ authStore, authConfig, store }));
+  // The public Jukir limiter must not reach the real bucket store here: this suite runs
+  // without a database and asserts the store failure path, not the limiter's.
+  app.use("/api/v1", createMasterRouter({ authStore, authConfig, store, rateStore: createMemoryRateStore() }));
   return createServer(app).listen(0);
 }
 

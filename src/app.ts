@@ -54,7 +54,7 @@ export function createApp({
 
   app.use("/api/v1/auth", createAuthRouter(authStore, authConfig, rateLimitStore));
   // Master data reads (P5B) and admin CRUD (P5C-1/P5C-2).
-  app.use("/api/v1", createMasterRouter({ authStore, authConfig, store: masterStore }));
+  app.use("/api/v1", createMasterRouter({ authStore, authConfig, store: masterStore, rateStore: rateLimitStore }));
   // Reports, monitoring maps, and dashboard aggregates (P5E). Registered before the
   // 404 handler so its routes are reachable. Multipart bodies are parsed by the
   // module's own busboy handler, so express.json above leaves them untouched.
