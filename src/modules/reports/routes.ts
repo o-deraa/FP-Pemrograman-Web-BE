@@ -10,6 +10,7 @@ import {
   toAdminReportDetail,
   toAdminReportMarker,
   toOwnerReportDetail,
+  toAdminReportSummary,
   toOwnerReportSummary,
   toPrivateStatusLog,
   toPublicReportDetail,
@@ -219,7 +220,9 @@ export function reportsRouter(
         const { items, total } = await store.listReports(parsed.value, viewer);
         const data = parsed.value.mine
           ? items.map(toOwnerReportSummary)
-          : items.map(toPublicReportSummary);
+          : viewer?.role === "ADMIN"
+            ? items.map(toAdminReportSummary)
+            : items.map(toPublicReportSummary);
 
         res.json({
           data,

@@ -1538,7 +1538,7 @@ paths:
       tags:
       - reports
       summary: 'Daftar laporan: search/filter/sort/pagination (public sanitized)'
-      description: mine=true membutuhkan cookie sesi MASYARAKAT dan hanya mengembalikan OwnerReportSummary milik pelapor (admin memakai antrean publik atau detail admin). Tanpa mine=true semua peran menerima PublicReportSummary; laporan arsip tidak tampil. Tidak ada koordinat presisi pada status awal atau DITOLAK. occurredFrom/occurredTo adalah batas waktu kejadian inklusif; format salah atau rentang terbalik 400.
+      description: mine=true membutuhkan cookie sesi MASYARAKAT dan hanya mengembalikan OwnerReportSummary milik pelapor (admin memakai antrean publik atau detail admin). Tanpa mine=true, pemanggil tanpa sesi menerima PublicReportSummary dan sesi ADMIN menerima AdminReportSummary (menambah parkingLocationId, teamId, publishLocation); laporan arsip tidak tampil. Tidak ada koordinat presisi pada status awal atau DITOLAK. occurredFrom/occurredTo adalah batas waktu kejadian inklusif; format salah atau rentang terbalik 400.
       security:
       - {}
       - cookieAuth: []
@@ -1646,6 +1646,7 @@ paths:
                       oneOf:
                       - $ref: '#/components/schemas/PublicReportSummary'
                       - $ref: '#/components/schemas/OwnerReportSummary'
+                      - $ref: '#/components/schemas/AdminReportSummary'
                       discriminator:
                         propertyName: view
                   meta:
@@ -3185,6 +3186,29 @@ components:
             const: OWNER
       unevaluatedProperties: false
       description: Only mine=true; coordinates are available in owner detail.
+    AdminReportSummary:
+      allOf:
+      - $ref: '#/components/schemas/ReportSummaryFields'
+      - type: object
+        required: [view, parkingLocationId, teamId, publishLocation]
+        properties:
+          view:
+            type: string
+            const: ADMIN
+          parkingLocationId:
+            description: Lokasi parkir yang ditautkan laporan, atau null.
+            oneOf:
+            - $ref: '#/components/schemas/Id'
+            - type: 'null'
+          teamId:
+            description: Tim dari penugasan berstatus AKTIF, atau null bila belum ditugaskan.
+            oneOf:
+            - $ref: '#/components/schemas/Id'
+            - type: 'null'
+          publishLocation:
+            type: boolean
+      unevaluatedProperties: false
+      description: Hanya untuk cookie sesi ADMIN. Tidak pernah dipakai daftar publik atau pelapor.
     PublicReportDetail:
       allOf:
       - $ref: '#/components/schemas/ReportSummaryFields'
@@ -3549,9 +3573,10 @@ components:
       type: object
       additionalProperties: false
       description: |
-        Marker peta ADMIN. Whitelist sebelas field. `location` selalu ada karena
+        Marker peta ADMIN. Whitelist dua belas field. `location` selalu ada karena
         endpoint ini ADMIN-only. `publicationLabel` sengaja tidak disertakan;
-        label dugaan hanya relevan pada tampilan publik.
+        label dugaan hanya relevan pada tampilan publik. `locationId` adalah
+        `parkingLocationId` laporan, null bila laporan tidak menautkan lokasi parkir.
       required:
       - id
       - publicCode
@@ -3564,6 +3589,7 @@ components:
       - publishLocation
       - locationApproved
       - teamId
+      - locationId
       properties:
         id:
           $ref: '#/components/schemas/Id'
@@ -3590,6 +3616,11 @@ components:
           description: Mencerminkan `publicLocationApprovedAt` tersimpan.
         teamId:
           description: Tim dari penugasan berstatus AKTIF, atau null bila belum ditugaskan.
+          oneOf:
+          - $ref: '#/components/schemas/Id'
+          - type: 'null'
+        locationId:
+          description: "`parkingLocationId` laporan, atau null bila tidak menautkan lokasi parkir."
           oneOf:
           - $ref: '#/components/schemas/Id'
           - type: 'null'

@@ -577,12 +577,14 @@ test("Public and Admin Map APIs enforce status rules, bbox validation, paginatio
     assert.equal(adminDefault.meta.pagination.total, 2);
     const assignedMarker = adminDefault.data.find((m) => m.id === published.id)!;
     assert.equal(assignedMarker.teamId, teamId);
+    assert.equal(assignedMarker.locationId, locId);
     assert.deepEqual(Object.keys(assignedMarker).sort(), [
       "categoryId",
       "createdAt",
       "id",
       "location",
       "locationApproved",
+      "locationId",
       "occurredAt",
       "publicCode",
       "publishLocation",
@@ -590,6 +592,33 @@ test("Public and Admin Map APIs enforce status rules, bbox validation, paginatio
       "teamId",
       "title",
     ]);
+
+    // The ADMIN list view carries the three admin-only fields; public and owner views do not.
+    const adminListRes = await fetch(`${baseUrl}/reports?limit=100`, { headers: { Cookie: adminCookie } });
+    assert.equal(adminListRes.status, 200);
+    const adminList = (await adminListRes.json()) as { data: Array<Record<string, unknown>> };
+    const adminRow = adminList.data.find((row) => row.id === published.id)!;
+    assert.equal(adminRow.view, "ADMIN");
+    assert.equal(adminRow.parkingLocationId, locId);
+    assert.equal(adminRow.teamId, teamId);
+    assert.equal(adminRow.publishLocation, true);
+    assert.equal("description" in adminRow, false, "daftar admin tidak boleh membawa uraian asli");
+
+    const publicListRes = await fetch(`${baseUrl}/reports?limit=100`);
+    assert.equal(publicListRes.status, 200);
+    const publicList = (await publicListRes.json()) as { data: Array<Record<string, unknown>> };
+    const publicRow = publicList.data.find((row) => row.id === published.id)!;
+    assert.equal(publicRow.view, "PUBLIC");
+    for (const field of ["parkingLocationId", "teamId", "publishLocation", "description"]) {
+      assert.equal(field in publicRow, false, `${field} tidak boleh muncul di daftar publik`);
+    }
+
+    const ownerCookie = await loginCookie(baseUrl, citizen.email);
+    const ownerListRes = await fetch(`${baseUrl}/reports?mine=true&limit=100`, { headers: { Cookie: ownerCookie } });
+    assert.equal(ownerListRes.status, 200);
+    const ownerList = (await ownerListRes.json()) as { data: Array<Record<string, unknown>> };
+    assert.equal(ownerList.data[0].view, "OWNER");
+    assert.equal("teamId" in ownerList.data[0], false, "pelapor tidak boleh melihat tim yang ditugaskan");
 
     assert.equal(
       (await fetch(`${baseUrl}/map/reports/admin?status=SELESAI`, { headers: { Cookie: adminCookie } })).status,
