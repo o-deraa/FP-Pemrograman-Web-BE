@@ -3620,7 +3620,7 @@ components:
           - $ref: '#/components/schemas/Id'
           - type: 'null'
         locationId:
-          description: `parkingLocationId` laporan, atau null bila tidak menautkan lokasi parkir.
+          description: "`parkingLocationId` laporan, atau null bila tidak menautkan lokasi parkir."
           oneOf:
           - $ref: '#/components/schemas/Id'
           - type: 'null'
