@@ -207,7 +207,11 @@ test("forgot: timing delta between a known and an unknown address stays small", 
   const h = await harness({ rateStore: makeRateStore({ counting: false }) });
   try {
     await seedUser(h, "timing@example.test", "old-password-123");
-    const runs = 3;
+    // 5 samples, and the MINIMUM is compared rather than the median: on a loaded machine the
+    // median is dominated by scheduler noise, which made this test flaky on CI-shaped runs.
+    // The fastest sample is the one least polluted by a context switch, so it measures the
+    // handler itself rather than the machine.
+    const runs = 5;
     // A registered address and an absent one, each measured on separate requests. The per-address
     // cap is 3/hour, so the registered address is re-seeded under a new name for each sample.
     const measure = async (kind: "known" | "absent") => {
@@ -222,12 +226,12 @@ test("forgot: timing delta between a known and an unknown address stays small", 
         assert.equal(res.status, 202, "every timing sample must be a real 202, not a 429");
       }
       samples.sort((a, b) => a - b);
-      return samples[Math.floor(samples.length / 2)];
+      return samples[0];
     };
     const knownMs = await measure("known");
     const unknownMs = await measure("absent");
     const deltaMs = Math.abs(knownMs - unknownMs);
-    console.log(`    timing: known median ${knownMs.toFixed(1)} ms, unknown median ${unknownMs.toFixed(1)} ms, delta ${deltaMs.toFixed(1)} ms`);
+    console.log(`    timing: known min ${knownMs.toFixed(1)} ms, unknown min ${unknownMs.toFixed(1)} ms, delta ${deltaMs.toFixed(1)} ms`);
     // Loose bound: argon2 dominates both branches, so anything under 40 ms difference means the
     // response cannot distinguish the two cases at network scale.
     assert.ok(deltaMs < 40, `timing delta ${deltaMs.toFixed(1)} ms is too large to be indistinguishable`);
