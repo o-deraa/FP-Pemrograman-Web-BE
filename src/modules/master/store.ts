@@ -11,6 +11,8 @@ export type CategoryRecord = {
   id: string;
   name: string;
   isActive: boolean;
+  /** Explicit publication flag; anonymous callers only see published categories. */
+  isPublic: boolean;
 };
 
 export type LocationRecord = {
@@ -142,7 +144,7 @@ export type AttendantPublicRecord = {
 // ------------------------------------------------------------ mutation inputs
 
 export type CategoryCreateInput = { name: string };
-export type CategoryUpdateInput = { name?: string; isActive?: boolean };
+export type CategoryUpdateInput = { name?: string; isActive?: boolean; isPublic?: boolean };
 
 export type LocationCreateInput = {
   code: string;
@@ -182,7 +184,7 @@ export type PlacementCreateInput = { locationId: string; startAt: Date };
 export type PlacementEndInput = { endAt: Date };
 
 export interface MasterReadStore {
-  listCategories(): Promise<CategoryRecord[]>;
+  listCategories(query?: { publicOnly?: boolean }): Promise<CategoryRecord[]>;
   listLocations(query: LocationQuery): Promise<Page<LocationRecord>>;
   findLocation(id: string): Promise<LocationRecord | null>;
   listAttendants(query: AttendantQuery): Promise<Page<AttendantSummaryRecord>>;

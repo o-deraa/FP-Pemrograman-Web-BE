@@ -69,7 +69,10 @@ const toPublic = (row: AttendantDetailRecord): AttendantPublicRecord => {
 
 const store: MasterStore = {
   ...notImplementedHistory,
-  async listCategories() { return [...categories.values()]; },
+  async listCategories({ publicOnly = false } = {}) {
+    const rows = [...categories.values()];
+    return publicOnly ? rows.filter(row => row.isPublic) : rows;
+  },
   async listLocations({ search, status, page, limit }: LocationQuery) {
     const rows = [...locations.values()].filter(row =>
       (!status || row.status === status) &&
@@ -94,7 +97,8 @@ const store: MasterStore = {
     if ([...categories.values()].some(row => row.name === input.name)) {
       throw new MasterConflict("Nama kategori sudah digunakan.");
     }
-    const row: CategoryRecord = { id: randomUUID(), name: input.name, isActive: true };
+    // Fail-closed: a newly created category starts unpublished, matching the DB default.
+    const row: CategoryRecord = { id: randomUUID(), name: input.name, isActive: true, isPublic: false };
     categories.set(row.id, row);
     audit({ actorId, entityType: "ReportCategory", entityId: row.id, action: "CREATE", before: null, after: row });
     return row;
@@ -110,6 +114,7 @@ const store: MasterStore = {
       ...before,
       ...(input.name !== undefined ? { name: input.name } : {}),
       ...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
+      ...(input.isPublic !== undefined ? { isPublic: input.isPublic } : {}),
     };
     categories.set(id, after);
     audit({ actorId, entityType: "ReportCategory", entityId: id, action: "UPDATE", before, after });
@@ -335,7 +340,8 @@ test("admin creates a category and exactly one audit row is written", async () =
   assert.equal(created.status, 201);
   assert.equal(created.body.data.name, "Pungutan tidak resmi");
   assert.equal(created.body.data.isActive, true);
-  assert.deepEqual(Object.keys(created.body.data).sort(), ["id", "isActive", "name"]);
+  assert.deepEqual(Object.keys(created.body.data).sort(), ["id", "isActive", "isPublic", "name"]);
+  assert.equal(created.body.data.isPublic, false, "a new category starts unpublished");
 
   assert.equal(audits.length, before + 1);
   const row = audits.at(-1)!;

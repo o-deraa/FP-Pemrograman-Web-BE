@@ -39,7 +39,7 @@ export function createMasterRouter({ authStore, authConfig, store, rateStore }: 
   ];
   const adminWrite: RequestHandler[] = [requireSessionCsrf(authStore, authConfig), ...adminRead];
 
-  router.use(categoriesRouter(dataStore, adminWrite));
+  router.use(categoriesRouter(dataStore, { admin: adminWrite, authStore, authConfig }));
   router.use(locationsRouter(dataStore, { admin: adminWrite, authStore, authConfig }));
   router.use(attendantsRouter(dataStore, { admin: adminWrite, authStore, authConfig, rateStore }));
   router.use(cardsRouter(dataStore, adminRead, adminWrite));

@@ -119,8 +119,12 @@ model ReportCategory {
   id        String   @id @default(uuid())
   name      String   @unique
   isActive  Boolean  @default(true)
+  /// Explicit publication flag; anonymous callers only see `isPublic` rows. Fail-closed.
+  isPublic  Boolean  @default(false)
   reports   Report[]
   createdAt DateTime @default(now())
+
+  @@index([isPublic])
 }
 
 model ParkingLocation {
