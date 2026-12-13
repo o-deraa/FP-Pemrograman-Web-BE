@@ -241,3 +241,51 @@ test("public responses still expose no reporter identity, evidence, or admin not
     }
   }
 });
+
+/**
+ * A report published without a registered parking location must still carry a public point.
+ *
+ * Publication used to require a RESMI_AKTIF + isPublic location, so a citizen report created
+ * with a manual pin but no location selection was published and then silently dropped from the
+ * public map: the admin console showed the marker, the public map did not.
+ */
+test("public serializers fall back to the reporter's own point when no location is attached", () => {
+  const record = fullRecord({
+    parkingLocationId: null,
+    parkingLocation: null,
+    latitude: -7.2501,
+    longitude: 112.7501,
+  });
+
+  for (const [label, payload] of [
+    ["summary", toPublicReportSummary(record)],
+    ["detail", toPublicReportDetail(record)],
+    ["marker", toPublicReportMarker(record)],
+  ] as const) {
+    assert.deepEqual(
+      (payload as { location?: { latitude: number; longitude: number } }).location,
+      { latitude: -7.2501, longitude: 112.7501 },
+      `${label} should publish the reporter's confirmed point`,
+    );
+    assert.equal(
+      (payload as { parkingLocationName?: string | null }).parkingLocationName,
+      null,
+      `${label} must not invent a location name`,
+    );
+  }
+});
+
+test("an unpublished report still publishes no coordinates, even with a point but no location", () => {
+  const record = fullRecord({
+    parkingLocationId: null,
+    parkingLocation: null,
+    latitude: -7.2501,
+    longitude: 112.7501,
+    publishLocation: false,
+    publicLocationApprovedAt: null,
+  });
+
+  // Summary/detail omit the key entirely; the marker keeps it as an explicit null.
+  assert.equal((toPublicReportDetail(record) as { location?: unknown }).location, undefined);
+  assert.equal((toPublicReportMarker(record) as { location?: unknown }).location, null);
+});

@@ -120,8 +120,8 @@ function buildMapWhere(query: MapReportsQuery, publicOnly: boolean): Prisma.Repo
       ? {
           publishLocation: true,
           publicLocationApprovedAt: { not: null },
-          // A marker without a published canonical location has no public position.
-          parkingLocation: { is: { isPublic: true, status: "RESMI_AKTIF" } },
+          // Publication alone makes a marker. A report without a registered parking location is
+          // placed at the reporter's own confirmed point, so no location join is required here.
         }
       : {}),
     ...(query.categoryId ? { categoryId: query.categoryId } : {}),
