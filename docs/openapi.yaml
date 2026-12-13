@@ -3498,10 +3498,15 @@ components:
       type: object
       additionalProperties: false
       description: |
-        Koordinat lokasi parkir kanonis (bukan koordinat pelapor), hanya diterbitkan untuk
-        TERVERIFIKASI, DITUGASKAN, DITINDAKLANJUTI, SELESAI ketika publikasi lokasi sudah
-        disetujui admin (`publishLocation=true` dan `publicLocationApprovedAt` tersimpan) dan
-        lokasinya RESMI_AKTIF serta isPublic true. Selain itu field ini tidak ada.
+        Titik presisi laporan, hanya diterbitkan untuk TERVERIFIKASI, DITUGASKAN,
+        DITINDAKLANJUTI, SELESAI ketika publikasi lokasi sudah disetujui admin
+        (`publishLocation=true` dan `publicLocationApprovedAt` tersimpan). Selain itu field
+        ini tidak ada.
+
+        Nilainya diambil dari lokasi parkir kanonis bila laporan tertaut ke lokasi
+        RESMI_AKTIF dan isPublic; bila laporan tidak tertaut ke lokasi terdaftar, dipakai
+        titik yang dikonfirmasi pelapor. Tanpa cabang kedua, laporan yang dipublikasikan
+        tanpa lokasi terdaftar tidak akan pernah muncul sebagai marker di peta publik.
       required: [latitude, longitude]
       properties:
         latitude:

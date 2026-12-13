@@ -115,14 +115,23 @@ function publicLocationFields(report: ReportRecord) {
 }
 
 /**
- * Public coordinates come from the canonical parking location, never from the reporter's
- * own fix. Without a published location the position is omitted entirely.
+ * Public coordinates for a published report.
+ *
+ * Prefers the canonical parking location when the report is tied to one, because that is the
+ * shared point other reports at the same spot use. Falls back to the reporter's own confirmed
+ * fix when no registered location is attached - a report with a pin but no matching location
+ * must still be mappable, otherwise publication silently produces no marker.
+ *
+ * Both branches are gated by `canPublishExactLocation`, which requires a publishable status
+ * plus explicit admin approval, so nothing is exposed before a human publishes it.
  */
 function publicCoordinates(report: ReportRecord) {
   if (!canPublishExactLocation(report)) return null;
   const location = report.parkingLocation ?? null;
-  if (!location || location.status !== "RESMI_AKTIF" || !location.isPublic) return null;
-  return { latitude: location.latitude, longitude: location.longitude };
+  if (location && location.status === "RESMI_AKTIF" && location.isPublic) {
+    return { latitude: location.latitude, longitude: location.longitude };
+  }
+  return { latitude: report.latitude, longitude: report.longitude };
 }
 
 function baseSummary(report: ReportRecord) {
