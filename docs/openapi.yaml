@@ -278,6 +278,9 @@ paths:
         Sumber dropdown kategori untuk masyarakat dan admin. Entri nonaktif tetap dikembalikan
         dengan `isActive=false` agar halaman admin dapat menampilkannya; form laporan masyarakat
         hanya boleh menawarkan entri `isActive=true`, dan pembuatan laporan wajib menolak kategori nonaktif.
+        Pemanggil anonim hanya menerima kategori yang sudah dipublikasikan (`isPublic=true`), sehingga
+        fixture QA/uji dari database bersama tidak pernah muncul di filter publik. Sesi ADMIN tetap
+        menerima semua kategori, termasuk yang belum dipublikasikan.
       responses:
         '200':
           description: Success
@@ -3277,6 +3280,7 @@ components:
       - id
       - name
       - isActive
+      - isPublic
       properties:
         id:
           $ref: '#/components/schemas/Id'
@@ -3284,6 +3288,9 @@ components:
           type: string
         isActive:
           type: boolean
+        isPublic:
+          type: boolean
+          description: Flag publikasi eksplisit. Respons anonim hanya memuat kategori `true`. Default `false` untuk kategori baru.
     Team:
       type: object
       required:

@@ -25,8 +25,10 @@ const ATTENDANT_A = "33333333-3333-4333-8333-333333333333";
 const ATTENDANT_UNKNOWN = "88888888-8888-4888-8888-888888888888";
 
 const categories: CategoryRecord[] = [
-  { id: "cat-1", name: "Pungutan tidak resmi", isActive: true },
-  { id: "cat-2", name: "Kategori arsip", isActive: false },
+  { id: "cat-1", name: "Pungutan tidak resmi", isActive: true, isPublic: true },
+  { id: "cat-2", name: "Kategori arsip", isActive: false, isPublic: true },
+  // QA fixture: active and would otherwise reach the public filter.
+  { id: "cat-qa", name: "QA-Ode-Kategori-151652", isActive: true, isPublic: false },
 ];
 
 const locations: LocationRecord[] = [
@@ -71,7 +73,9 @@ const teams: TeamRecord[] = [
 const masterStore: MasterStore = {
   ...notImplementedWrites,
   ...notImplementedHistory,
-  async listCategories() { return categories; },
+  async listCategories({ publicOnly = false } = {}) {
+    return publicOnly ? categories.filter(row => row.isPublic) : categories;
+  },
   async listLocations({ search, status, page, limit, publicOnly }) {
     const filtered = locations.filter(row =>
       (publicOnly
@@ -155,13 +159,15 @@ async function sessionCookie(role: "ADMIN" | "MASYARAKAT") {
   return `jp_session=${jwt}`;
 }
 
-test("report categories are served from the store for the public dropdown", async () => {
+test("the public category dropdown only lists published categories", async () => {
   const response = await get("/api/v1/report-categories");
   assert.equal(response.status, 200);
   const body = await response.json();
+  // cat-qa is active but unpublished, so it must not reach the public filter.
   assert.equal(body.data.length, 2);
   assert.equal(body.data[0].name, "Pungutan tidak resmi");
   assert.equal(body.data[1].isActive, false);
+  assert.equal(JSON.stringify(body).includes("QA-Ode"), false);
 });
 
 test("anonymous parking location list returns only active, published rows in the public shape", async () => {

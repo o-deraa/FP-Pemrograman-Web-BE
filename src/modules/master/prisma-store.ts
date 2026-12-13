@@ -28,7 +28,7 @@ const LOCATION_SELECT = {
   isPublic: true,
 } as const;
 
-const CATEGORY_SELECT = { id: true, name: true, isActive: true } as const;
+const CATEGORY_SELECT = { id: true, name: true, isActive: true, isPublic: true } as const;
 
 const TEAM_SELECT = {
   id: true,
@@ -160,9 +160,12 @@ function toAttendantPublic(row: AttendantPublicSource): AttendantPublicRecord {
 }
 
 export const prismaMasterStore: MasterStore = {
-  async listCategories() {
+  async listCategories({ publicOnly = false }: { publicOnly?: boolean } = {}) {
     return db().reportCategory.findMany({
-      select: { id: true, name: true, isActive: true },
+      // Anonymous callers only see explicitly published categories, so QA/test fixtures
+      // created by other teams never reach the public filter.
+      where: publicOnly ? { isPublic: true } : undefined,
+      select: CATEGORY_SELECT,
       orderBy: [{ isActive: "desc" }, { name: "asc" }],
     });
   },
@@ -352,9 +355,10 @@ export const prismaMasterStore: MasterStore = {
       const before = await tx.reportCategory.findUnique({ where: { id }, select: CATEGORY_SELECT });
       if (!before) throw new MasterNotFound("Kategori tidak ditemukan.");
 
-      const data: { name?: string; isActive?: boolean } = {};
+      const data: { name?: string; isActive?: boolean; isPublic?: boolean } = {};
       if (input.name !== undefined) data.name = input.name;
       if (input.isActive !== undefined) data.isActive = input.isActive;
+      if (input.isPublic !== undefined) data.isPublic = input.isPublic;
 
       return auditedWork(
         () => tx.reportCategory.update({ where: { id }, data, select: CATEGORY_SELECT }),

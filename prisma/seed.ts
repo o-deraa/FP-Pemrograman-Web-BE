@@ -31,7 +31,13 @@ async function main() {
   ];
   for (const x of u) await prisma.user.upsert({ where: { id: x.id }, create: { ...x, passwordHash: hash }, update: {} });
   const categories = ["Pungutan tidak resmi", "Tarif tidak sesuai", "Pembayaran tidak sesuai ketentuan", "Parkir menghalangi akses", "Dugaan intimidasi"];
-  for (let i=0;i<categories.length;i++) await prisma.reportCategory.upsert({ where: { id: id(`category-${i+1}`) }, create: { id:id(`category-${i+1}`), name: categories[i] }, update: {} });
+  // Only these five fixtures are published; QA/test categories created by other teams
+  // stay hidden because nothing sets isPublic on them.
+  for (let i=0;i<categories.length;i++) await prisma.reportCategory.upsert({
+    where: { id: id(`category-${i+1}`) },
+    create: { id:id(`category-${i+1}`), name: categories[i], isPublic: true },
+    update: { isPublic: true },
+  });
   for (let i=1;i<=8;i++) {
     const locationId = id(`location-${i}`);
     await prisma.parkingLocation.upsert({ where: { id: locationId }, create: {
