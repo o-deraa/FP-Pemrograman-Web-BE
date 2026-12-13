@@ -40,6 +40,29 @@ export function trustedProxyCidrs(value: string | undefined): string[] {
 
 const nodeEnv = clean(process.env.NODE_ENV) ?? "development";
 
+/**
+ * Mail configuration. Names only in docs. Values are validated here at startup so a broken SMTP
+ * setup fails on boot rather than silently dropping password-reset links at request time.
+ */
+const mailTransportName = clean(process.env.MAIL_TRANSPORT) ?? "file";
+if (mailTransportName !== "file" && mailTransportName !== "smtp") {
+  throw new Error('MAIL_TRANSPORT harus "file" atau "smtp".');
+}
+if (mailTransportName === "smtp") {
+  const required = ["MAIL_HOST", "MAIL_PORT", "MAIL_USER", "MAIL_PASSWORD", "MAIL_FROM"] as const;
+  const missing = required.filter((key) => !clean(process.env[key]));
+  if (missing.length > 0) {
+    throw new Error(`MAIL_TRANSPORT=smtp membutuhkan: ${missing.join(", ")}.`);
+  }
+  if (!/^\d+$/.test(clean(process.env.MAIL_PORT)!)) {
+    throw new Error("MAIL_PORT harus berupa angka.");
+  }
+}
+// Writing reset links to local disk is a development convenience, never a production behaviour.
+if (mailTransportName === "file" && nodeEnv === "production") {
+  throw new Error('MAIL_TRANSPORT="file" tidak diizinkan saat NODE_ENV=production. Gunakan smtp.');
+}
+
 export const ENV = {
   nodeEnv,
   port: parsePort(process.env.PORT, 3000),
@@ -48,6 +71,16 @@ export const ENV = {
   enableDevEndpoints: nodeEnv !== "production" && parseBoolean(process.env.ENABLE_DEV_ENDPOINTS),
   runtimeDatabaseUrl: firstDefined(process.env.DATABASE_URL_POOLED, process.env.DATABASE_URL),
   directDatabaseUrl: firstDefined(process.env.DIRECT_URL, process.env.DATABASE_URL),
+  mail: {
+    transport: mailTransportName as "file" | "smtp",
+    smtp: {
+      host: clean(process.env.MAIL_HOST),
+      port: clean(process.env.MAIL_PORT) ? Number(clean(process.env.MAIL_PORT)) : undefined,
+      user: clean(process.env.MAIL_USER),
+      password: clean(process.env.MAIL_PASSWORD),
+      from: clean(process.env.MAIL_FROM),
+    },
+  },
   storage: {
     endpoint: firstDefined(process.env.STORAGE_S3_ENDPOINT, process.env.AWS_ENDPOINT_URL_S3, process.env.AWS_ENDPOINT_URL),
     region: firstDefined(process.env.STORAGE_S3_REGION, process.env.AWS_REGION),

@@ -10,3 +10,6 @@ uploads/
 
 src/generated/
 *.tsbuildinfo
+
+# Development mail outbox: contains password-reset links, never commit it.
+.mail-outbox/

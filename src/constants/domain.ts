@@ -61,6 +61,29 @@ export const SESSION_TOKEN_MAX_AGE = "60m";
 /** Jendela rate limit login dan lockout akun, tidak terkait umur sesi. */
 export const RATE_LIMIT_WINDOW_MS = 900_000;
 
+/**
+ * Password-reset policy. The link is deliberately short-lived and single use; 30 minutes is long
+ * enough to find the mail and short enough that a leaked inbox is not a standing credential.
+ */
+export const RESET_TOKEN_TTL_MS = 30 * 60 * 1000;
+/** Minimum new-password length, identical to the register rule so the UI has one number. */
+export const PASSWORD_MIN_LENGTH = 8;
+export const PASSWORD_MAX_LENGTH = 128;
+
+/**
+ * Forgot-password throttle. Two independent windows:
+ * - per IP: 5 requests per MINUTE, to stop one client hammering the endpoint.
+ * - per address: 3 requests per HOUR, because that is the control that actually protects a mailbox
+ *   from being flooded, and it must not reset as fast as the IP counter.
+ * The address key is an HMAC, never the plain email.
+ */
+export const FORGOT_IP_LIMIT = 5;
+export const FORGOT_IP_WINDOW_MS = 60_000;
+export const FORGOT_EMAIL_LIMIT = 3;
+export const FORGOT_EMAIL_WINDOW_MS = 3_600_000;
+export const RESET_IP_LIMIT = 10;
+export const RESET_IP_WINDOW_MS = 60_000;
+
 export const ERROR_CODES = {
   VALIDATION: "VALIDATION_ERROR",
   UNAUTHENTICATED: "UNAUTHENTICATED",
@@ -74,4 +97,5 @@ export const ERROR_CODES = {
   RATE_LIMITED: "RATE_LIMITED",
   UPLOAD_INVALID: "UPLOAD_INVALID",
   INTERNAL: "INTERNAL_ERROR",
+  RESET_TOKEN_INVALID: "RESET_TOKEN_INVALID",
 } as const;
