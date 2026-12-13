@@ -121,6 +121,26 @@ export function toOwnerReportSummary(report: ReportRecord) {
   };
 }
 
+/** Team of the assignment that is still running, or null when nobody is assigned yet. */
+function activeTeamId(report: ReportRecord): string | null {
+  const activeAssignment = (report.teamAssignments ?? []).find((assignment) => assignment.status === "AKTIF");
+  return activeAssignment ? activeAssignment.teamId : null;
+}
+
+/**
+ * ADMIN list view. Adds the three fields the admin console needs to show the parking location,
+ * the assigned team, and the publication state of a row. Never used for public or owner callers.
+ */
+export function toAdminReportSummary(report: ReportRecord) {
+  return {
+    ...baseSummary(report),
+    view: "ADMIN" as const,
+    parkingLocationId: report.parkingLocationId,
+    teamId: activeTeamId(report),
+    publishLocation: report.publishLocation,
+  };
+}
+
 export function toPublicReportDetail(report: ReportRecord) {
   const detail: Record<string, unknown> = {
     ...baseSummary(report),
@@ -215,7 +235,6 @@ export function toPublicReportMarker(report: ReportRecord) {
 }
 
 export function toAdminReportMarker(report: ReportRecord) {
-  const activeAssignment = (report.teamAssignments ?? []).find((a) => a.status === "AKTIF");
   return {
     id: report.id,
     publicCode: report.publicCode,
@@ -230,6 +249,7 @@ export function toAdminReportMarker(report: ReportRecord) {
     createdAt: report.createdAt.toISOString(),
     publishLocation: report.publishLocation,
     locationApproved: report.publicLocationApprovedAt !== null,
-    teamId: activeAssignment ? activeAssignment.teamId : null,
+    teamId: activeTeamId(report),
+    locationId: report.parkingLocationId,
   };
 }
