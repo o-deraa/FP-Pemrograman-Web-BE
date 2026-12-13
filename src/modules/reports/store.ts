@@ -13,6 +13,9 @@ import {
   type ReportStatusLogRecord,
 } from "./dto";
 import { ReportConflict, ReportForbidden, ReportNotFound, ReportValidation } from "./errors";
+
+/** Statuses an anonymous caller may see, once the report is published. */
+const PUBLIC_STATUSES: readonly ReportStatus[] = ["TERVERIFIKASI", "DITUGASKAN", "DITINDAKLANJUTI", "SELESAI"];
 import type {
   AssignInput,
   DashboardStatsQuery,
@@ -105,10 +108,44 @@ export type MemoryTeam = {
 export class MemoryReportsStore implements ReportsStore {
   readonly reports = new Map<string, ReportRecord>();
   readonly categories = new Map<string, { id: string; name: string; isActive: boolean }>();
-  readonly locations = new Map<string, { id: string; name: string }>();
+  /**
+   * Canonical locations. Coordinates, status, and the publication flag are optional so a
+   * test can register a bare `{ id, name }` row; an unset coordinate falls back to the
+   * report's own value, which keeps this double simple without hiding the real mapping.
+   */
+  readonly locations = new Map<
+    string,
+    {
+      id: string;
+      name: string;
+      latitude?: number;
+      longitude?: number;
+      status?: "RESMI_AKTIF" | "NONAKTIF" | "MENUNGGU_VERIFIKASI";
+      isPublic?: boolean;
+    }
+  >();
   readonly attendants = new Map<string, { id: string }>();
   readonly teams = new Map<string, MemoryTeam>();
   readonly auditLogs: Array<{ actorId: string; entityType: string; entityId: string; action: string; detailJson: unknown }> = [];
+
+  /** Canonical location for a report, shaped like the Prisma include. */
+  private locationOf(report: ReportRecord): ReportRecord["parkingLocation"] {
+    const location = report.parkingLocationId ? this.locations.get(report.parkingLocationId) : undefined;
+    if (!location) return null;
+    return {
+      id: location.id,
+      name: location.name,
+      status: location.status ?? "RESMI_AKTIF",
+      latitude: location.latitude ?? report.latitude,
+      longitude: location.longitude ?? report.longitude,
+      isPublic: location.isPublic ?? true,
+    };
+  }
+
+  /** Read copies used by list endpoints; the stored record is never replaced. */
+  private withLocation(report: ReportRecord): ReportRecord {
+    return { ...report, parkingLocation: this.locationOf(report) };
+  }
 
   async listReports(query: ReportListQuery, viewer: ViewerContext) {
     let items = Array.from(this.reports.values()).filter((r) => r.deletedAt === null);
@@ -119,6 +156,19 @@ export class MemoryReportsStore implements ReportsStore {
         throw new ReportForbidden("Parameter mine=true hanya untuk akun MASYARAKAT.");
       }
       items = items.filter((r) => r.reporterId === viewer.userId);
+    }
+
+    if (!query.mine && viewer?.role !== "ADMIN") {
+      const allowed = new Set(
+        (query.statuses ?? []).filter((status) => PUBLIC_STATUSES.includes(status)),
+      );
+      const statuses = allowed.size > 0 ? allowed : new Set(PUBLIC_STATUSES);
+      items = items.filter(
+        (r) =>
+          statuses.has(r.status) &&
+          r.publishLocation === true &&
+          r.publicLocationApprovedAt !== null,
+      );
     }
 
     if (query.search) {
@@ -147,7 +197,7 @@ export class MemoryReportsStore implements ReportsStore {
 
     const total = items.length;
     return {
-      items: items.slice(query.skip, query.skip + query.limit),
+      items: items.slice(query.skip, query.skip + query.limit).map((r) => this.withLocation(r)),
       total,
     };
   }
@@ -183,17 +233,29 @@ export class MemoryReportsStore implements ReportsStore {
   }
 
   async listPublicMapReports(query: MapReportsQuery) {
-    const eligible = Array.from(this.reports.values()).filter((r) => canPublishExactLocation(r));
+    const eligible = Array.from(this.reports.values())
+      .filter((r) => canPublishExactLocation(r))
+      .map((r) => this.withLocation(r))
+      .filter((r) => {
+        const location = r.parkingLocation ?? null;
+        return location !== null && location.status === "RESMI_AKTIF" && location.isPublic;
+      });
     return this.filterMapItems(eligible, query);
   }
 
   async listAdminMapReports(query: MapReportsQuery) {
-    return this.filterMapItems(Array.from(this.reports.values()), query);
+    return this.filterMapItems(
+      Array.from(this.reports.values()).map((r) => this.withLocation(r)),
+      query,
+    );
   }
 
   async getReportById(id: string) {
     const found = this.reports.get(id);
     if (!found || found.deletedAt !== null) return null;
+    // Mutating the stored row in place is deliberate: the write paths in this double update
+    // the object returned here, so it must be the same instance the map holds.
+    found.parkingLocation = this.locationOf(found);
     return found;
   }
 

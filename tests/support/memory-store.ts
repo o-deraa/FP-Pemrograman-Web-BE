@@ -27,11 +27,17 @@ type AttendantRow = {
   name: string;
   isActive: boolean;
   sourceType: string;
+  isPublic: boolean;
 };
 
 type CardRow = CardRecord & { attendantId: string };
 
-type LocationRow = { id: string; name: string; status: "RESMI_AKTIF" | "NONAKTIF" | "MENUNGGU_VERIFIKASI" };
+type LocationRow = {
+  id: string;
+  name: string;
+  status: "RESMI_AKTIF" | "NONAKTIF" | "MENUNGGU_VERIFIKASI";
+  isPublic: boolean;
+};
 
 type SeedAttendantInput = Partial<AttendantRow> & {
   id?: string;
@@ -114,6 +120,8 @@ export function createMemoryStore() {
         name: input.name ?? "Jukir Uji",
         isActive: input.isActive ?? true,
         sourceType: "SIMULASI",
+        // Fixtures are published by default so the public reads in these tests are reachable.
+        isPublic: input.isPublic ?? true,
       };
       attendants.set(row.id, row);
 
@@ -139,6 +147,7 @@ export function createMemoryStore() {
         id: input.id ?? randomUUID(),
         name: input.name ?? "Lokasi Uji",
         status: input.status ?? "RESMI_AKTIF",
+        isPublic: input.isPublic ?? true,
       };
       locations.set(row.id, row);
       return row;
@@ -164,6 +173,7 @@ export function createMemoryStore() {
         name: row.name,
         isActive: row.isActive,
         sourceType: row.sourceType,
+        isPublic: row.isPublic,
         cards: cardsOf(id).map(toPublicCard),
         assignments: placementsOf(id).map(placement => {
           const location = locations.get(placement.locationId);
@@ -175,11 +185,17 @@ export function createMemoryStore() {
               id: placement.locationId,
               name: location?.name ?? "Lokasi Uji",
               status: location?.status ?? "RESMI_AKTIF",
+              isPublic: location?.isPublic ?? true,
             },
           };
         }),
       };
       return detail;
+    },
+
+    async findAttendantByCode(code) {
+      const row = [...attendants.values()].find(candidate => candidate.code === code);
+      return row ? this.findAttendant(row.id) : null;
     },
 
     async findLocation(id) {
@@ -194,6 +210,7 @@ export function createMemoryStore() {
         latitude: -6.2,
         longitude: 106.8,
         addressNote: null,
+        isPublic: row.isPublic,
       };
     },
 
@@ -334,6 +351,7 @@ export function createMemoryStore() {
         name: row.name,
         isActive: row.isActive,
         sourceType: row.sourceType,
+        isPublic: row.isPublic,
         cardStatus: cardsOf(row.id)[0]?.status ?? null,
         currentLocations: [],
       }));

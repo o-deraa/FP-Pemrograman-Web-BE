@@ -25,6 +25,7 @@ const LOCATION_SELECT = {
   latitude: true,
   longitude: true,
   addressNote: true,
+  isPublic: true,
 } as const;
 
 const CATEGORY_SELECT = { id: true, name: true, isActive: true } as const;
@@ -67,7 +68,7 @@ const CARD_TRANSITIONS: Record<string, readonly string[]> = {
 /** Decimal columns are returned as Decimal; the contract exposes numbers. */
 function toLocation(row: {
   id: string; code: string; name: string; status: string; sourceType: string;
-  latitude: unknown; longitude: unknown; addressNote: string | null;
+  latitude: unknown; longitude: unknown; addressNote: string | null; isPublic: boolean;
 }): LocationRecord {
   return {
     id: row.id,
@@ -78,6 +79,7 @@ function toLocation(row: {
     latitude: Number(row.latitude),
     longitude: Number(row.longitude),
     addressNote: row.addressNote,
+    isPublic: row.isPublic,
   };
 }
 
@@ -121,10 +123,15 @@ const attendantPublicSelect = (now: Date) => ({
   name: true,
   isActive: true,
   sourceType: true,
-  cards: { select: { status: true }, orderBy: { validUntil: "desc" as const }, take: 1 },
+  isPublic: true,
+  cards: {
+    select: { cardNumber: true, status: true, validFrom: true, validUntil: true },
+    orderBy: { validUntil: "desc" as const },
+    take: 1,
+  },
   assignments: {
     where: activeAt(now),
-    select: { location: { select: { id: true, name: true, status: true } } },
+    select: { location: { select: { id: true, name: true, status: true, isPublic: true } } },
   },
 });
 
@@ -134,7 +141,8 @@ type AttendantPublicSource = {
   name: string;
   isActive: boolean;
   sourceType: string;
-  cards: Array<{ status: string }>;
+  isPublic: boolean;
+  cards: Array<{ cardNumber: string; status: string; validFrom: Date; validUntil: Date }>;
   assignments: Array<{ location: { id: string; name: string; status: string } }>;
 };
 
@@ -145,6 +153,7 @@ function toAttendantPublic(row: AttendantPublicSource): AttendantPublicRecord {
     name: row.name,
     isActive: row.isActive,
     sourceType: row.sourceType,
+    isPublic: row.isPublic,
     cardStatus: (row.cards[0]?.status ?? null) as AttendantPublicRecord["cardStatus"],
     currentLocations: row.assignments.map(a => a.location as LocationSummaryRecord),
   };
@@ -158,9 +167,19 @@ export const prismaMasterStore: MasterStore = {
     });
   },
 
-  async listLocations({ search, status, page, limit }: LocationQuery) {
+  async listLocations({ search, status, page, limit, publicOnly }: LocationQuery) {
     const where = {
-      ...(status ? { status } : {}),
+      // Anonymous callers never see MENUNGGU_VERIFIKASI or NONAKTIF, and never see rows
+      // that were not explicitly published. A requested status is intersected with the
+      // public rule rather than replacing it, so asking for a non-public status yields an
+      // empty page instead of the active rows.
+      ...(publicOnly
+        ? status !== undefined && status !== "RESMI_AKTIF"
+          ? { status: { in: [] as Array<LocationRecord["status"]> } }
+          : { status: "RESMI_AKTIF" as const, isPublic: true }
+        : status
+          ? { status }
+          : {}),
       ...(search
         ? {
             OR: [
@@ -189,32 +208,34 @@ export const prismaMasterStore: MasterStore = {
     return row ? toLocation(row) : null;
   },
 
-  async listAttendants({ code, name, locationId, page, limit, at }: AttendantQuery) {
+  async listAttendants({ code, name, kta, location, locationId, page, limit, at, publicOnly }: AttendantQuery) {
+    const visibleLocation = publicOnly
+      ? { locationId, location: { isPublic: true, status: "RESMI_AKTIF" as const } }
+      : { locationId };
     const where = {
+      ...(publicOnly ? { isPublic: true } : {}),
       ...(code ? { code: { contains: code, mode: "insensitive" as const } } : {}),
       ...(name ? { name: { contains: name, mode: "insensitive" as const } } : {}),
-      ...(locationId ? { assignments: { some: { locationId, ...activeAt(at) } } } : {}),
+      ...(kta ? { cards: { some: { cardNumber: { contains: kta, mode: "insensitive" as const } } } } : {}),
+      ...(locationId || location
+        ? {
+            assignments: {
+              some: {
+                ...activeAt(at),
+                ...visibleLocation,
+                ...(location
+                  ? { location: { ...(visibleLocation.location ?? {}), name: { contains: location, mode: "insensitive" as const } } }
+                  : {}),
+              },
+            },
+          }
+        : {}),
     };
     const prisma = db();
     const [rows, total] = await Promise.all([
       prisma.parkingAttendant.findMany({
         where,
-        select: {
-          id: true,
-          code: true,
-          name: true,
-          isActive: true,
-          sourceType: true,
-          cards: {
-            select: { status: true },
-            orderBy: { validUntil: "desc" },
-            take: 1,
-          },
-          assignments: {
-            where: activeAt(at),
-            select: { location: { select: { id: true, name: true, status: true } } },
-          },
-        },
+        select: attendantPublicSelect(at),
         orderBy: { code: "asc" },
         skip: (page - 1) * limit,
         take: limit,
@@ -227,7 +248,11 @@ export const prismaMasterStore: MasterStore = {
       name: row.name,
       isActive: row.isActive,
       sourceType: row.sourceType,
+      isPublic: row.isPublic,
       cardStatus: row.cards[0]?.status ?? null,
+      ktaNumber: row.cards[0]?.cardNumber ?? null,
+      validFrom: row.cards[0]?.validFrom ?? null,
+      validUntil: row.cards[0]?.validUntil ?? null,
       currentLocations: row.assignments.map(a => a.location as LocationSummaryRecord),
     }));
     return { rows: mapped, total };
@@ -242,6 +267,7 @@ export const prismaMasterStore: MasterStore = {
         name: true,
         isActive: true,
         sourceType: true,
+        isPublic: true,
         cards: {
           select: { cardNumber: true, status: true, validFrom: true, validUntil: true },
           orderBy: { validUntil: "desc" },
@@ -251,7 +277,7 @@ export const prismaMasterStore: MasterStore = {
             id: true,
             startAt: true,
             endAt: true,
-            location: { select: { id: true, name: true, status: true } },
+            location: { select: { id: true, name: true, status: true, isPublic: true } },
           },
           orderBy: { startAt: "desc" },
         },
@@ -264,6 +290,7 @@ export const prismaMasterStore: MasterStore = {
       name: row.name,
       isActive: row.isActive,
       sourceType: row.sourceType,
+      isPublic: row.isPublic,
       cards: row.cards,
       assignments: row.assignments.map(a => ({
         id: a.id,
@@ -272,6 +299,12 @@ export const prismaMasterStore: MasterStore = {
         location: a.location as LocationSummaryRecord,
       })),
     };
+  },
+
+  /** Code lookup mirrors `findAttendant` so the public detail route can resolve `/juru-parkir/:code`. */
+  async findAttendantByCode(code: string) {
+    const row = await db().parkingAttendant.findUnique({ where: { code }, select: { id: true } });
+    return row ? this.findAttendant(row.id) : null;
   },
 
   async listTeams(): Promise<TeamRecord[]> {
@@ -379,10 +412,11 @@ export const prismaMasterStore: MasterStore = {
       if (!beforeRow) throw new MasterNotFound("Lokasi tidak ditemukan.");
       const before = toLocation(beforeRow);
 
-      const data: { name?: string; status?: LocationRecord["status"]; addressNote?: string | null } = {};
+      const data: { name?: string; status?: LocationRecord["status"]; addressNote?: string | null; isPublic?: boolean } = {};
       if (input.name !== undefined) data.name = input.name;
       if (input.status !== undefined) data.status = input.status;
       if (input.addressNote !== undefined) data.addressNote = input.addressNote;
+      if (input.isPublic !== undefined) data.isPublic = input.isPublic;
 
       const updated = await auditedWork(
         () => tx.parkingLocation.update({ where: { id }, data, select: LOCATION_SELECT }),
@@ -446,9 +480,10 @@ export const prismaMasterStore: MasterStore = {
       if (!beforeRow) throw new MasterNotFound("Jukir tidak ditemukan.");
       const before = toAttendantPublic(beforeRow);
 
-      const data: { name?: string; isActive?: boolean } = {};
+      const data: { name?: string; isActive?: boolean; isPublic?: boolean } = {};
       if (input.name !== undefined) data.name = input.name;
       if (input.isActive !== undefined) data.isActive = input.isActive;
+      if (input.isPublic !== undefined) data.isPublic = input.isPublic;
 
       return auditedWork(
         async () => {

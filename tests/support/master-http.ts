@@ -6,6 +6,7 @@ import { SignJWT } from "jose";
 import { createMasterRouter } from "../../src/modules/master";
 import type { MasterStore } from "../../src/modules/master/store";
 import type { AuthStore, PreRecord, SessionRecord, UserRecord } from "../../src/modules/auth/store";
+import { createMemoryRateStore } from "./rate-store";
 
 export const config = { secret: Buffer.alloc(32, 13), origin: "http://localhost:5173", secure: false };
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -15,7 +16,7 @@ const digest = (value: string) => createHash("sha256").update(value).digest("hex
  * every test goes through the genuine CSRF, session, and role middleware instead of
  * stubbing them.
  */
-export function createHarness(store: MasterStore) {
+export function createHarness(store: MasterStore, rateStore = createMemoryRateStore()) {
   const sessions = new Map<string, SessionRecord>();
   const users = new Map<string, UserRecord>();
   const pre = new Map<string, PreRecord>();
@@ -36,7 +37,9 @@ export function createHarness(store: MasterStore) {
 
   const app = express();
   app.use(express.json({ limit: "100kb" }));
-  app.use("/api/v1", createMasterRouter({ authStore, authConfig: config, store }));
+  // A memory rate store keeps the public Jukir limit from counting against the real
+  // per-IP buckets, which every test would otherwise share.
+  app.use("/api/v1", createMasterRouter({ authStore, authConfig: config, store, rateStore }));
   const server = createServer(app).listen(0);
 
   const url = (path: string) => {
@@ -109,5 +112,5 @@ export function createHarness(store: MasterStore) {
     return { cookie: `jp_csrf=${id}`, token };
   }
 
-  return { server, call, session, sessionFor, preAuth, authStore };
+  return { server, call, session, sessionFor, preAuth, authStore, rateStore };
 }

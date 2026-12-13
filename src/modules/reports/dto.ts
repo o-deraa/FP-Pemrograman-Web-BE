@@ -36,6 +36,16 @@ export type ReportAssignmentRecord = {
   note: string | null;
 };
 
+/** Canonical location attached to a report; the public view takes its position from here. */
+export type ReportParkingLocation = {
+  id: string;
+  name: string;
+  status: "RESMI_AKTIF" | "NONAKTIF" | "MENUNGGU_VERIFIKASI";
+  latitude: number;
+  longitude: number;
+  isPublic: boolean;
+};
+
 export type ReportRecord = {
   id: string;
   publicCode: string;
@@ -66,6 +76,8 @@ export type ReportRecord = {
   evidence?: ReportEvidenceRecord[];
   statusLogs?: ReportStatusLogRecord[];
   teamAssignments?: ReportAssignmentRecord[];
+  /** Canonical parking location, when the report was filed against one. */
+  parkingLocation?: ReportParkingLocation | null;
 };
 
 const PUBLISHABLE_STATUSES = new Set<ReportStatus>([
@@ -83,6 +95,36 @@ export function canPublishExactLocation(report: ReportRecord): boolean {
   );
 }
 
+/**
+ * The gate every anonymous read passes through: a report is public only when its status
+ * is eligible AND publication was approved. `DIAJUKAN`, `DITINJAU`, and `DITOLAK` can
+ * never be shown, and neither can a verified report that nobody has published yet.
+ */
+export function isPubliclyVisible(report: ReportRecord): boolean {
+  return report.deletedAt === null && canPublishExactLocation(report);
+}
+
+/** Public location metadata: the id is always exposed, the name only for a public location. */
+function publicLocationFields(report: ReportRecord) {
+  const location = report.parkingLocation ?? null;
+  const named = location !== null && location.status === "RESMI_AKTIF" && location.isPublic;
+  return {
+    parkingLocationId: report.parkingLocationId,
+    parkingLocationName: named ? location.name : null,
+  };
+}
+
+/**
+ * Public coordinates come from the canonical parking location, never from the reporter's
+ * own fix. Without a published location the position is omitted entirely.
+ */
+function publicCoordinates(report: ReportRecord) {
+  if (!canPublishExactLocation(report)) return null;
+  const location = report.parkingLocation ?? null;
+  if (!location || location.status !== "RESMI_AKTIF" || !location.isPublic) return null;
+  return { latitude: location.latitude, longitude: location.longitude };
+}
+
 function baseSummary(report: ReportRecord) {
   const summary: Record<string, unknown> = {
     publicationLabel: "DUGAAN_PELANGGARAN" as const,
@@ -95,13 +137,12 @@ function baseSummary(report: ReportRecord) {
     createdAt: report.createdAt.toISOString(),
     rejectionReason: report.rejectionReason,
     duplicateOfReportId: report.duplicateOfReportId,
+    ...publicLocationFields(report),
   };
 
-  if (canPublishExactLocation(report)) {
-    summary.location = {
-      latitude: report.latitude,
-      longitude: report.longitude,
-    };
+  const location = publicCoordinates(report);
+  if (location) {
+    summary.location = location;
   }
 
   return summary;
@@ -227,10 +268,8 @@ export function toPublicReportMarker(report: ReportRecord) {
     categoryId: report.categoryId,
     occurredAt: report.occurredAt.toISOString(),
     publicationLabel: "DUGAAN_PELANGGARAN" as const,
-    location: {
-      latitude: report.latitude,
-      longitude: report.longitude,
-    },
+    ...publicLocationFields(report),
+    location: publicCoordinates(report),
   };
 }
 

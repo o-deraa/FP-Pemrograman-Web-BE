@@ -22,12 +22,15 @@ export type LocationRecord = {
   latitude: number;
   longitude: number;
   addressNote: string | null;
+  /** Explicit publication flag; public endpoints only serve `isPublic === true`. */
+  isPublic: boolean;
 };
 
 export type LocationSummaryRecord = {
   id: string;
   name: string;
   status: LocationStatus;
+  isPublic: boolean;
 };
 
 export type AttendantCardRecord = {
@@ -50,7 +53,12 @@ export type AttendantSummaryRecord = {
   name: string;
   isActive: boolean;
   sourceType: string;
+  isPublic: boolean;
   cardStatus: CardStatus | null;
+  /** Newest card, matching `cardStatus`. Public KTA verification needs the full number and validity dates. */
+  ktaNumber: string | null;
+  validFrom: Date | null;
+  validUntil: Date | null;
   currentLocations: LocationSummaryRecord[];
 };
 
@@ -60,6 +68,7 @@ export type AttendantDetailRecord = {
   name: string;
   isActive: boolean;
   sourceType: string;
+  isPublic: boolean;
   /** Newest first by validUntil, matching the list endpoint's cardStatus choice. */
   cards: AttendantCardRecord[];
   /** Newest first by startAt. Every placement is returned so verification can evaluate any instant. */
@@ -97,15 +106,23 @@ export type LocationQuery = {
   status: LocationStatus | undefined;
   page: number;
   limit: number;
+  /** True for anonymous callers: only active, explicitly published locations. */
+  publicOnly: boolean;
 };
 
 export type AttendantQuery = {
   code: string;
   name: string;
+  /** Substring match on the KTA number of any card owned by the attendant. */
+  kta: string;
+  /** Substring match on the name of a location the attendant is placed at. */
+  location: string;
   locationId: string | undefined;
   page: number;
   limit: number;
   at: Date;
+  /** True for anonymous callers: only published attendants and published locations. */
+  publicOnly: boolean;
 };
 
 export type Page<T> = { rows: T[]; total: number };
@@ -117,6 +134,7 @@ export type AttendantPublicRecord = {
   name: string;
   isActive: boolean;
   sourceType: string;
+  isPublic: boolean;
   cardStatus: CardStatus | null;
   currentLocations: LocationSummaryRecord[];
 };
@@ -138,10 +156,11 @@ export type LocationUpdateInput = {
   name?: string;
   status?: LocationStatus;
   addressNote?: string | null;
+  isPublic?: boolean;
 };
 
 export type AttendantCreateInput = { code: string; name: string };
-export type AttendantUpdateInput = { name?: string; isActive?: boolean };
+export type AttendantUpdateInput = { name?: string; isActive?: boolean; isPublic?: boolean };
 
 export type TeamCreateInput = { name: string; maxActiveAssignments: number };
 export type TeamUpdateInput = {
@@ -168,6 +187,8 @@ export interface MasterReadStore {
   findLocation(id: string): Promise<LocationRecord | null>;
   listAttendants(query: AttendantQuery): Promise<Page<AttendantSummaryRecord>>;
   findAttendant(id: string): Promise<AttendantDetailRecord | null>;
+  /** Public code lookup for the `/juru-parkir/:code` route. */
+  findAttendantByCode(code: string): Promise<AttendantDetailRecord | null>;
   listTeams(): Promise<TeamRecord[]>;
   /** Full card history for one attendant, newest validUntil first. Null when the attendant does not exist. */
   listCards(attendantId: string): Promise<CardRecord[] | null>;

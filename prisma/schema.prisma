@@ -132,6 +132,8 @@ model ParkingLocation {
   longitude   Decimal        @db.Decimal(10, 7)
   status      LocationStatus @default(MENUNGGU_VERIFIKASI)
   sourceType  SourceType     @default(SIMULASI)
+  /** Fail-closed: a new location is invisible to public endpoints until it is published. */
+  isPublic    Boolean        @default(false)
   createdAt   DateTime       @default(now())
   updatedAt   DateTime       @updatedAt
 
@@ -139,6 +141,7 @@ model ParkingLocation {
   reports    Report[]
 
   @@index([status])
+  @@index([isPublic])
 }
 
 model ParkingAttendant {
@@ -147,6 +150,8 @@ model ParkingAttendant {
   name      String
   isActive  Boolean  @default(true)
   sourceType SourceType @default(SIMULASI)
+  /** Fail-closed: a new attendant is invisible to public endpoints until it is published. */
+  isPublic  Boolean  @default(false)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -155,6 +160,7 @@ model ParkingAttendant {
   reports     Report[]
 
   @@index([name])
+  @@index([isPublic])
 }
 
 model AttendantCard {

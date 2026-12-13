@@ -1,7 +1,11 @@
 import { Router, type RequestHandler } from "express";
 import { LOCATION_STATUSES } from "../../constants/domain";
+import type { AuthConfig } from "../auth/routes";
+import { resolveOptionalViewer } from "../auth/routes";
+import type { AuthStore } from "../auth/store";
 import { actorIdOf } from "./actor";
 import {
+  optionalBoolean,
   optionalEnum,
   optionalNullableString,
   optionalString,
@@ -18,21 +22,30 @@ import {
   ok,
   okPaged,
   readFailure,
+  storeFailure,
   unauthenticated,
   writeFailure,
 } from "./respond";
 import type { MasterStore } from "./store";
 import { FIELD_LIMITS } from "./limits";
+import { isLocationPublic, toPublicLocationView } from "./public";
 import { parseEnum, parsePagination, parseSearch, parseUuid, pathParam, single } from "./validate";
 
 const CREATE_FIELDS = ["code", "name", "latitude", "longitude", "status"] as const;
-const PATCH_FIELDS = ["name", "status", "addressNote"] as const;
+const PATCH_FIELDS = ["name", "status", "addressNote", "isPublic"] as const;
 
 /** `Decimal(10,7)` cannot store more than seven decimal places without rounding. */
 const LATITUDE_RULE = { min: -90, max: 90, decimals: 7 };
 const LONGITUDE_RULE = { min: -180, max: 180, decimals: 7 };
 
-export function locationsRouter(store: MasterStore, admin: RequestHandler[]): Router {
+export type LocationsRouterDeps = {
+  admin: RequestHandler[];
+  authStore: AuthStore;
+  authConfig: AuthConfig;
+};
+
+export function locationsRouter(store: MasterStore, deps: LocationsRouterDeps): Router {
+  const { admin, authStore, authConfig } = deps;
   const router = Router();
 
   router.get("/parking-locations", async (req, res) => {
@@ -59,14 +72,32 @@ export function locationsRouter(store: MasterStore, admin: RequestHandler[]): Ro
       return;
     }
 
+    let adminViewer = false;
+    try {
+      const viewer = await resolveOptionalViewer(req, authStore, authConfig);
+      adminViewer = viewer?.role === "ADMIN";
+    } catch {
+      storeFailure(res, "Layanan autentikasi tidak tersedia.");
+      return;
+    }
+
     try {
       const { rows, total } = await store.listLocations({
         search: parseSearch(search.value),
         status: parsedStatus.value,
         page: pagination.value.page,
         limit: pagination.value.limit,
+        // Anonymous callers always get RESMI_AKTIF and published rows only; a status
+        // query parameter cannot widen that.
+        publicOnly: !adminViewer,
       });
-      okPaged(res, rows, pagination.value.page, pagination.value.limit, total);
+      okPaged(
+        res,
+        adminViewer ? rows : rows.map(toPublicLocationView),
+        pagination.value.page,
+        pagination.value.limit,
+        total,
+      );
     } catch (cause) {
       readFailure(res, cause, "Data lokasi belum bisa diakses.");
     }
@@ -79,13 +110,23 @@ export function locationsRouter(store: MasterStore, admin: RequestHandler[]): Ro
       return;
     }
 
+    let adminViewer = false;
+    try {
+      const viewer = await resolveOptionalViewer(req, authStore, authConfig);
+      adminViewer = viewer?.role === "ADMIN";
+    } catch {
+      storeFailure(res, "Layanan autentikasi tidak tersedia.");
+      return;
+    }
+
     try {
       const location = await store.findLocation(id.value);
-      if (!location) {
+      // An unpublished or inactive location is indistinguishable from a missing one.
+      if (!location || (!adminViewer && !isLocationPublic(location))) {
         notFound(res, "Lokasi tidak ditemukan.");
         return;
       }
-      ok(res, location);
+      ok(res, adminViewer ? location : toPublicLocationView(location));
     } catch (cause) {
       readFailure(res, cause, "Data lokasi belum bisa diakses.");
     }
@@ -183,13 +224,18 @@ export function locationsRouter(store: MasterStore, admin: RequestHandler[]): Ro
       invalidBody(res, addressNote.message);
       return;
     }
+    const isPublic = optionalBoolean(body.value, "isPublic");
+    if (!isPublic.ok) {
+      invalidBody(res, isPublic.message);
+      return;
+    }
 
     try {
       ok(
         res,
         await store.updateLocation(
           id.value,
-          { name: name.value, status: status.value, addressNote: addressNote.value },
+          { name: name.value, status: status.value, addressNote: addressNote.value, isPublic: isPublic.value },
           actor,
         ),
       );

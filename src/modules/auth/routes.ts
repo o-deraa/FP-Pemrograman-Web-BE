@@ -68,6 +68,24 @@ async function activeSession(value: string | undefined, store: AuthStore, config
   }
 }
 
+/**
+ * Optional viewer for public endpoints: a missing, expired, or invalid session simply
+ * means "anonymous" instead of an error. Infrastructure failures still throw, so a
+ * database outage is never reported as a normal anonymous response.
+ */
+export async function resolveOptionalViewer(
+  req: Request,
+  store: AuthStore,
+  config: AuthConfig,
+): Promise<{ userId: string; role: "ADMIN" | "MASYARAKAT" } | null> {
+  const parsed = cookies(req);
+  if (parsed.malformed) return null;
+  const session = await activeSession(parsed.session, store, config);
+  if (!session) return null;
+  const user = await store.getUser(session.userId);
+  return user ? { userId: user.id, role: user.role } : null;
+}
+
 export function createAuthRouter(store: AuthStore = prismaAuthStore, config: AuthConfig, rateStore: RateLimitStore = prismaRateLimitStore): Router {
   const router = Router();
   router.use((_req, res, next) => { res.setHeader("Cache-Control", "no-store"); next(); });

@@ -437,6 +437,12 @@ paths:
       tags:
       - locations
       summary: Cari/list titik parkir, publik (data simulasi)
+      description: |
+        Pemanggil anonim hanya menerima lokasi berstatus RESMI_AKTIF dan isPublic true.
+        Parameter `status` tidak dapat melebarkan aturan itu: satu-satunya nilai yang
+        menghasilkan baris adalah RESMI_AKTIF, sedangkan NONAKTIF dan MENUNGGU_VERIFIKASI
+        menghasilkan halaman kosong. Cookie sesi ADMIN menerima seluruh baris dalam bentuk
+        ParkingLocation.
       parameters:
       - name: search
         in: query
@@ -478,7 +484,10 @@ paths:
                   data:
                     type: array
                     items:
-                      $ref: '#/components/schemas/ParkingLocation'
+                      oneOf:
+                      - $ref: '#/components/schemas/PublicParkingLocation'
+                      - $ref: '#/components/schemas/ParkingLocation'
+                      description: PublicParkingLocation untuk anonim, ParkingLocation untuk ADMIN.
                   meta:
                     type: object
                     required:
@@ -583,6 +592,7 @@ paths:
       tags:
       - locations
       summary: Detail titik parkir
+      description: Lokasi nonaktif atau belum dipublikasikan dijawab 404 untuk pemanggil anonim, sama seperti id yang tidak ada.
       parameters:
       - *id001
       responses:
@@ -596,7 +606,9 @@ paths:
                 - data
                 properties:
                   data:
-                    $ref: '#/components/schemas/ParkingLocation'
+                    oneOf:
+                    - $ref: '#/components/schemas/PublicParkingLocation'
+                    - $ref: '#/components/schemas/ParkingLocation'
         '400':
           description: Parameter `id` tidak valid
           content:
@@ -692,8 +704,12 @@ paths:
     get:
       tags:
       - attendants
-      summary: Cari jukir berdasarkan kode ID, nama, atau lokasi penempatan (gabungan diperbolehkan)
-      description: Bukan GPS real-time, dan hanya data SIMULASI. `code`, `name`, dan `locationId` dapat dikombinasikan.
+      summary: Cari jukir berdasarkan kode, nama, nomor KTA, atau lokasi penempatan (gabungan diperbolehkan)
+      description: |
+        Bukan GPS real-time, dan hanya data SIMULASI. `code`, `name`, `kta`, `location`, dan
+        `locationId` dapat dikombinasikan. Pemanggil anonim hanya menerima jukir dengan
+        isPublic true dalam bentuk PublicAttendant; cookie sesi ADMIN menerima bentuk
+        Attendant untuk semua jukir. Dibatasi 30 permintaan per IP per menit.
       parameters:
       - name: code
         in: query
@@ -703,6 +719,18 @@ paths:
       - name: name
         in: query
         required: false
+        schema:
+          type: string
+      - name: kta
+        in: query
+        required: false
+        description: Substring nomor KTA pada kartu milik jukir.
+        schema:
+          type: string
+      - name: location
+        in: query
+        required: false
+        description: Substring nama lokasi tempat jukir ditempatkan aktif.
         schema:
           type: string
       - name: locationId
@@ -740,7 +768,10 @@ paths:
                   data:
                     type: array
                     items:
-                      $ref: '#/components/schemas/Attendant'
+                      oneOf:
+                      - $ref: '#/components/schemas/PublicAttendant'
+                      - $ref: '#/components/schemas/Attendant'
+                      description: PublicAttendant untuk anonim, Attendant untuk ADMIN.
                   meta:
                     type: object
                     required:
@@ -749,7 +780,13 @@ paths:
                       pagination:
                         $ref: '#/components/schemas/Pagination'
         '400':
-          description: Parameter `code`, `name`, `locationId`, `page`, atau `limit` tidak valid
+          description: Parameter `code`, `name`, `kta`, `location`, `locationId`, `page`, atau `limit` tidak valid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '429':
+          description: Batas 30 permintaan per IP per menit terlampaui; Retry-After berisi detik sampai jendela berikutnya
           content:
             application/json:
               schema:
@@ -826,11 +863,69 @@ paths:
           $ref: '#/components/responses/DatabaseUnavailable'
       security:
       - cookieAuth: []
+  /attendants/code/{code}:
+    get:
+      tags:
+      - attendants
+      summary: Detail jukir berdasarkan kode publik
+      description: |
+        Dipakai rute detail publik `/juru-parkir/{code}`. Kode yang tidak valid atau tidak
+        ada menghasilkan 404 untuk anonim; jukir yang belum dipublikasikan juga 404.
+        Cookie sesi ADMIN menerima bentuk Attendant. Dibatasi 30 permintaan per IP per menit.
+      parameters:
+      - name: code
+        in: path
+        required: true
+        description: Kode publik jukir, mis. JKS-DEMO-001
+        schema:
+          type: string
+          pattern: '^[A-Za-z0-9][A-Za-z0-9_-]*$'
+          maxLength: 40
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    oneOf:
+                    - $ref: '#/components/schemas/PublicAttendant'
+                    - $ref: '#/components/schemas/Attendant'
+        '400':
+          description: Format kode tidak valid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '404':
+          description: Jukir tidak ditemukan
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '429':
+          description: Batas 30 permintaan per IP per menit terlampaui
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/DatabaseUnavailable'
   /attendants/{id}:
     get:
       tags:
       - attendants
-      summary: Detail publik jukir tanpa PII
+      summary: Detail publik jukir tanpa PII; segmen yang bukan UUID diperlakukan sebagai kode
+      description: |
+        Segmen path yang bukan UUID dianggap kode publik jukir, sehingga rute frontend
+        `/juru-parkir/{code}` dapat memakai bentuk yang sama. Jukir yang belum dipublikasikan
+        menghasilkan 404 untuk anonim. Dibatasi 30 permintaan per IP per menit.
       parameters:
       - *id001
       responses:
@@ -844,7 +939,9 @@ paths:
                 - data
                 properties:
                   data:
-                    $ref: '#/components/schemas/Attendant'
+                    oneOf:
+                    - $ref: '#/components/schemas/PublicAttendant'
+                    - $ref: '#/components/schemas/Attendant'
         '400':
           description: Parameter `id` tidak valid
           content:
@@ -853,6 +950,12 @@ paths:
                 $ref: '#/components/schemas/ErrorEnvelope'
         '404':
           description: Jukir tidak ditemukan
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '429':
+          description: Batas 30 permintaan per IP per menit terlampaui
           content:
             application/json:
               schema:
@@ -1538,7 +1641,20 @@ paths:
       tags:
       - reports
       summary: 'Daftar laporan: search/filter/sort/pagination (public sanitized)'
-      description: mine=true membutuhkan cookie sesi MASYARAKAT dan hanya mengembalikan OwnerReportSummary milik pelapor (admin memakai antrean publik atau detail admin). Tanpa mine=true, pemanggil tanpa sesi menerima PublicReportSummary dan sesi ADMIN menerima AdminReportSummary (menambah parkingLocationId, teamId, publishLocation); laporan arsip tidak tampil. Tidak ada koordinat presisi pada status awal atau DITOLAK. occurredFrom/occurredTo adalah batas waktu kejadian inklusif; format salah atau rentang terbalik 400.
+      description: |
+        mine=true membutuhkan cookie sesi MASYARAKAT dan hanya mengembalikan OwnerReportSummary
+        milik pelapor (admin memakai antrean publik atau detail admin). Tanpa mine=true,
+        pemanggil tanpa sesi menerima PublicReportSummary dan sesi ADMIN menerima
+        AdminReportSummary (menambah teamId, publishLocation); laporan arsip tidak tampil.
+
+        Anonim hanya menerima laporan yang sudah layak tayang: status TERVERIFIKASI,
+        DITUGASKAN, DITINDAKLANJUTI, atau SELESAI DAN publishLocation=true DAN
+        publicLocationApprovedAt tersimpan. DIAJUKAN, DITINJAU, DITOLAK, serta laporan
+        terverifikasi yang belum dipublikasikan tidak pernah muncul. Filter `status` dari
+        klien hanya mempersempit himpunan itu, tidak pernah melebarkannya. Koordinat presisi
+        hanya muncul sebagai lokasi parkir kanonis pada laporan yang lokasinya RESMI_AKTIF
+        dan isPublic true. occurredFrom/occurredTo adalah batas waktu kejadian inklusif;
+        format salah atau rentang terbalik 400.
       security:
       - {}
       - cookieAuth: []
@@ -1821,7 +1937,13 @@ paths:
       security:
       - {}
       - cookieAuth: []
-      description: PUBLIC hanya menerima PublicReportDetail, owner hanya untuk laporan sendiri menerima OwnerReportDetail, ADMIN menerima AdminReportDetail. Otorisasi objek dilakukan server; laporan privat yang tidak boleh diketahui viewer menghasilkan 404.
+      description: |
+        PUBLIC hanya menerima PublicReportDetail, owner hanya untuk laporan sendiri menerima
+        OwnerReportDetail, ADMIN menerima AdminReportDetail. Otorisasi objek dilakukan server;
+        laporan privat yang tidak boleh diketahui viewer menghasilkan 404. Untuk pemanggil
+        anonim, laporan hanya dapat dibuka bila statusnya TERVERIFIKASI/DITUGASKAN/
+        DITINDAKLANJUTI/SELESAI dan publikasinya sudah disetujui; selain itu 404 NOT_FOUND
+        tanpa membocorkan judul atau status.
       parameters:
       - *id001
       responses:
@@ -2536,9 +2658,10 @@ paths:
       description: |
         Hanya laporan aktif yang layak publikasi. Sebuah baris dikembalikan bila
         seluruh syarat berikut terpenuhi: status termasuk himpunan yang diminta,
-        `publishLocation=true`, `publicLocationApprovedAt` tersimpan, dan
-        `deletedAt` kosong. Laporan arsip tidak pernah muncul, dan `DITOLAK`
-        tidak pernah layak publikasi.
+        `publishLocation=true`, `publicLocationApprovedAt` tersimpan, `deletedAt`
+        kosong, dan lokasi parkir kanonisnya `RESMI_AKTIF` serta `isPublic=true`.
+        Koordinat marker berasal dari lokasi kanonis itu, bukan dari titik pelapor.
+        Laporan arsip tidak pernah muncul, dan `DITOLAK` tidak pernah layak publikasi.
 
         Default status: TERVERIFIKASI, DITUGASKAN, DITINDAKLANJUTI. `SELESAI`
         boleh diminta eksplisit karena layak publikasi, tetapi tidak pernah
@@ -2900,6 +3023,7 @@ components:
           $ref: '#/components/schemas/UserRole'
     ParkingLocation:
       type: object
+      description: Bentuk ADMIN. Pemanggil anonim hanya menerima PublicParkingLocation.
       required:
       - id
       - code
@@ -2908,6 +3032,7 @@ components:
       - latitude
       - longitude
       - sourceType
+      - isPublic
       properties:
         id:
           $ref: '#/components/schemas/Id'
@@ -2931,6 +3056,23 @@ components:
           - 'null'
         sourceType:
           $ref: '#/components/schemas/SourceType'
+        isPublic:
+          type: boolean
+          description: Flag publikasi eksplisit. Endpoint publik hanya menyajikan baris dengan isPublic true dan status RESMI_AKTIF.
+    PublicParkingLocation:
+      type: object
+      additionalProperties: false
+      description: Bentuk anonim untuk lokasi parkir. Hanya id, code, name, dan status; koordinat, addressNote, sourceType, dan isPublic tidak diekspos.
+      required: [id, code, name, status]
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        code:
+          type: string
+        name:
+          type: string
+        status:
+          $ref: '#/components/schemas/LocationStatus'
     AttendantLocationSummary:
       type: object
       required:
@@ -2946,6 +3088,7 @@ components:
           $ref: '#/components/schemas/LocationStatus'
     Attendant:
       type: object
+      description: Bentuk ADMIN. Pemanggil anonim hanya menerima PublicAttendant.
       required:
       - id
       - code
@@ -2954,6 +3097,7 @@ components:
       - cardStatus
       - currentLocations
       - sourceType
+      - isPublic
       properties:
         id:
           $ref: '#/components/schemas/Id'
@@ -2973,6 +3117,52 @@ components:
             $ref: '#/components/schemas/AttendantLocationSummary'
         sourceType:
           $ref: '#/components/schemas/SourceType'
+        isPublic:
+          type: boolean
+          description: Flag publikasi eksplisit. Endpoint publik hanya menyajikan jukir dengan isPublic true.
+    PublicAttendant:
+      type: object
+      additionalProperties: false
+      description: |
+        Bentuk anonim untuk jukir, daftar putih eksplisit. Nomor KTA penuh ditampilkan
+        karena spesifikasi verifikasi publik menyetujuinya (tidak dimasking). Tidak ada
+        nomor telepon, email, alamat, dokumen identitas, riwayat penempatan, atau flag
+        internal. currentLocations hanya berisi lokasi RESMI_AKTIF yang isPublic.
+      required: [id, code, name, isActive, sourceType, cardStatus, ktaNumber, validFrom, validUntil, currentLocations]
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        code:
+          type: string
+        name:
+          type: string
+        isActive:
+          type: boolean
+        sourceType:
+          $ref: '#/components/schemas/SourceType'
+        cardStatus:
+          oneOf:
+          - $ref: '#/components/schemas/CardStatus'
+          - type: 'null'
+        ktaNumber:
+          description: Nomor KTA penuh dari kartu terbaru, atau null bila belum ada kartu.
+          oneOf:
+          - type: string
+          - type: 'null'
+        validFrom:
+          oneOf:
+          - type: string
+            format: date
+          - type: 'null'
+        validUntil:
+          oneOf:
+          - type: string
+            format: date
+          - type: 'null'
+        currentLocations:
+          type: array
+          items:
+            $ref: '#/components/schemas/AttendantLocationSummary'
     AttendantCard:
       type: object
       required:
@@ -3111,7 +3301,7 @@ components:
     ReportSummaryFields:
       type: object
       description: Shared listing fields. Public responses omit identity, raw evidence and private location.
-      required: [id, publicCode, title, categoryId, status, occurredAt, createdAt, publicationLabel]
+      required: [id, publicCode, title, categoryId, status, occurredAt, createdAt, publicationLabel, parkingLocationId, parkingLocationName]
       properties:
         publicationLabel:
           type: string
@@ -3141,6 +3331,16 @@ components:
           oneOf:
           - $ref: '#/components/schemas/Id'
           - type: 'null'
+        parkingLocationId:
+          description: Lokasi parkir kanonis yang ditautkan laporan, atau null bila tidak ada.
+          oneOf:
+          - $ref: '#/components/schemas/Id'
+          - type: 'null'
+        parkingLocationName:
+          description: Nama lokasi kanonis, hanya diisi bila lokasi berstatus RESMI_AKTIF dan isPublic true; selain itu null.
+          oneOf:
+          - type: string
+          - type: 'null'
         location:
           $ref: '#/components/schemas/PublishedReportLocation'
       if:
@@ -3154,7 +3354,11 @@ components:
     PublishedReportLocation:
       type: object
       additionalProperties: false
-      description: Exact incident coordinates, omitted for DIAJUKAN, DITINJAU, DITOLAK. Only emit for TERVERIFIKASI, DITUGASKAN, DITINDAKLANJUTI, SELESAI when admin has explicitly approved location publication (persisted publicLocationApprovedAt); verification alone does not publish.
+      description: |
+        Koordinat lokasi parkir kanonis (bukan koordinat pelapor), hanya diterbitkan untuk
+        TERVERIFIKASI, DITUGASKAN, DITINDAKLANJUTI, SELESAI ketika publikasi lokasi sudah
+        disetujui admin (`publishLocation=true` dan `publicLocationApprovedAt` tersimpan) dan
+        lokasinya RESMI_AKTIF serta isPublic true. Selain itu field ini tidak ada.
       required: [latitude, longitude]
       properties:
         latitude:
@@ -3538,9 +3742,10 @@ components:
       type: object
       additionalProperties: false
       description: |
-        Marker peta publik. Whitelist delapan field; field lain tidak pernah
+        Marker peta publik. Whitelist sepuluh field; field lain tidak pernah
         diserialisasi. Hanya diterbitkan untuk laporan yang lolos seluruh syarat
-        kelayakan publikasi, sehingga `location` selalu ada pada DTO ini.
+        kelayakan publikasi. Koordinat berasal dari lokasi parkir kanonis, jadi
+        `location` hanya terisi bila lokasi itu RESMI_AKTIF dan isPublic true.
       required:
       - id
       - publicCode
@@ -3549,6 +3754,8 @@ components:
       - categoryId
       - occurredAt
       - publicationLabel
+      - parkingLocationId
+      - parkingLocationName
       - location
       properties:
         id:
@@ -3567,8 +3774,18 @@ components:
         publicationLabel:
           type: string
           const: DUGAAN_PELANGGARAN
+        parkingLocationId:
+          oneOf:
+          - $ref: '#/components/schemas/Id'
+          - type: 'null'
+        parkingLocationName:
+          oneOf:
+          - type: string
+          - type: 'null'
         location:
-          $ref: '#/components/schemas/PublishedReportLocation'
+          oneOf:
+          - $ref: '#/components/schemas/PublishedReportLocation'
+          - type: 'null'
     AdminReportMarker:
       type: object
       additionalProperties: false
