@@ -80,6 +80,130 @@ paths:
                         type: string
         '403':
           $ref: '#/components/responses/Forbidden'
+  /auth/password/forgot:
+    post:
+      tags:
+      - auth
+      summary: Minta tautan atur ulang kata sandi
+      description: |-
+        Selalu membalas 202 dengan body dan header yang identik, baik email terdaftar maupun tidak,
+        dan kedua jalur mengerjakan satu hash argon2 dengan biaya sama agar waktu respons tidak
+        membocorkan keberadaan akun. Jika email terdaftar, server membuat token acak 32 byte,
+        menyimpan hanya SHA-256-nya, memberi masa berlaku 30 menit, dan mengirim tautan
+        `${APP_ORIGIN}/atur-ulang-kata-sandi#token=<raw>`. Token berada di fragment sehingga tidak
+        masuk log server maupun header Referer. Pengiriman email tidak ditunggu agar latensi mail
+        tidak masuk ke waktu respons. CSRF wajib, dengan token pra-auth yang sama seperti register.
+        Dibatasi 5 permintaan per IP per MENIT (mencegah satu klien membanjiri endpoint) dan 3 per
+        alamat per jam (melindungi kotak masuk dari banjir tautan; kunci alamat berupa HMAC, bukan
+        email mentah). Melebihi batas menghasilkan 429 dengan Retry-After.
+      security: []
+      parameters:
+      - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              additionalProperties: false
+              properties:
+                email:
+                  type: string
+                  format: email
+                  maxLength: 254
+      responses:
+        '202':
+          description: Permintaan diterima, sama untuk email terdaftar maupun tidak
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                additionalProperties: false
+                properties:
+                  data:
+                    type: object
+                    required: [message]
+                    additionalProperties: false
+                    properties:
+                      message:
+                        type: string
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          description: Email tidak valid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /auth/password/reset:
+    post:
+      tags:
+      - auth
+      summary: Atur ulang kata sandi dengan token dari email
+      description: |-
+        Mencari baris berdasarkan SHA-256 token. Token yang tidak ada, kedaluwarsa, atau sudah
+        dipakai menghasilkan satu kode error yang sama (400 RESET_TOKEN_INVALID) sehingga pemanggil
+        tidak dapat membedakan ketiganya. Dalam satu transaksi: token ditandai terpakai, passwordHash
+        pengguna diganti, dan SEMUA AuthSession pengguna tersebut dicabut (revokedAt), sehingga sesi
+        lama tidak bertahan melewati perubahan kata sandi. Sesi pengguna lain tidak tersentuh. Endpoint
+        ini tidak membuat sesi login; pengguna masuk ulang dengan kata sandi baru. CSRF wajib.
+        Dibatasi 10 permintaan per IP per menit.
+      security: []
+      parameters:
+      - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, newPassword]
+              additionalProperties: false
+              properties:
+                token:
+                  type: string
+                  pattern: '^[a-f0-9]{64}$'
+                  description: Token mentah 32 byte dalam hex, diambil dari fragment URL email.
+                newPassword:
+                  type: string
+                  minLength: 8
+                  maxLength: 128
+      responses:
+        '204':
+          description: Kata sandi diubah, seluruh sesi pengguna dicabut, tanpa sesi baru
+        '400':
+          description: Token tidak valid, kedaluwarsa, atau sudah dipakai
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error]
+                additionalProperties: false
+                properties:
+                  error:
+                    type: object
+                    required: [code, message]
+                    additionalProperties: false
+                    properties:
+                      code:
+                        type: string
+                        const: RESET_TOKEN_INVALID
+                      message:
+                        type: string
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          description: Token atau kata sandi tidak memenuhi aturan
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '429':
+          $ref: '#/components/responses/RateLimited'
   /auth/register:
     post:
       security: []
@@ -2971,6 +3095,18 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/ErrorEnvelope'
+    RateLimited:
+      description: 429 RATE_LIMITED. Always carries a Retry-After header with the number of seconds to wait.
+      headers:
+        Retry-After:
+          description: Detik sampai jendela rate limit berikutnya dibuka.
+          schema:
+            type: integer
+            minimum: 1
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
     NotFound:
       description: Missing or inaccessible resource (404)
       content:
@@ -3338,14 +3474,6 @@ components:
         createdAt:
           type: string
           format: date-time
-        rejectionReason:
-          oneOf:
-          - $ref: '#/components/schemas/RejectionReason'
-          - type: 'null'
-        duplicateOfReportId:
-          oneOf:
-          - $ref: '#/components/schemas/Id'
-          - type: 'null'
         parkingLocationId:
           description: Lokasi parkir kanonis yang ditautkan laporan, atau null bila tidak ada.
           oneOf:
@@ -3384,6 +3512,22 @@ components:
           type: number
           minimum: -180
           maximum: 180
+    ReportModerationFields:
+      type: object
+      description: |-
+        Moderation outcome. Owner and admin views only. `rejectionReason` and
+        `duplicateOfReportId` describe an administrative decision about the report, not a
+        fact about the incident, so no public schema may reference this block.
+      required: [rejectionReason, duplicateOfReportId]
+      properties:
+        rejectionReason:
+          oneOf:
+          - $ref: '#/components/schemas/RejectionReason'
+          - type: 'null'
+        duplicateOfReportId:
+          oneOf:
+          - $ref: '#/components/schemas/Id'
+          - type: 'null'
     PublicReportSummary:
       allOf:
       - $ref: '#/components/schemas/ReportSummaryFields'
@@ -3397,6 +3541,7 @@ components:
     OwnerReportSummary:
       allOf:
       - $ref: '#/components/schemas/ReportSummaryFields'
+      - $ref: '#/components/schemas/ReportModerationFields'
       - type: object
         required: [view]
         properties:
@@ -3445,6 +3590,7 @@ components:
     OwnerReportDetail:
       allOf:
       - $ref: '#/components/schemas/ReportSummaryFields'
+      - $ref: '#/components/schemas/ReportModerationFields'
       - $ref: '#/components/schemas/PrivateReportFields'
       - type: object
         required: [view]
@@ -3457,6 +3603,7 @@ components:
     AdminReportDetail:
       allOf:
       - $ref: '#/components/schemas/ReportSummaryFields'
+      - $ref: '#/components/schemas/ReportModerationFields'
       - $ref: '#/components/schemas/PrivateReportFields'
       - type: object
         required: [view, publishLocation]

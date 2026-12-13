@@ -4,6 +4,29 @@ export type UserRecord = { id: string; name: string; email: string; role: "ADMIN
 export type SessionRecord = { jtiHash: string; userId: string; csrfTokenHash: string | null; expiresAt: Date; revokedAt: Date | null };
 export type PreRecord = { idHash: string; tokenHash: string; expiresAt: Date };
 
+/**
+ * Password-reset token operations, injected separately from `AuthStore` so existing test doubles
+ * keep compiling unchanged and a reset test can supply its own fake. Implementations never receive
+ * or return the raw token.
+ */
+export interface PasswordResetStore {
+  /** Persists sha256(rawToken). Caller supplies the hash, never the token. */
+  createReset(tokenHash: string, userId: string, expiresAt: Date, now: Date): Promise<void>;
+  /** Returns the row only when unexpired and unused. */
+  findUsableReset(tokenHash: string, now: Date): Promise<{ userId: string } | null>;
+  /**
+   * Single transaction: consume the token, replace the password hash, and revoke every session of
+   * that user. Returns false when the token was already consumed, which makes the operation
+   * safe against two concurrent submissions of the same link.
+   */
+  completeReset(
+    tokenHash: string,
+    userId: string,
+    passwordHash: string,
+    now: Date,
+  ): Promise<boolean>;
+}
+
 export interface AuthStore {
   getSession(id: string): Promise<SessionRecord | null>;
   rotateSession(id: string, tokenHash: string, now: Date): Promise<boolean>;

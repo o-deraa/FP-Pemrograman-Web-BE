@@ -82,6 +82,22 @@ model User {
   statusLogs   ReportStatusLog[]
   auditLogs    AuditLog[]
   authSessions AuthSession[]
+  passwordResets PasswordResetToken[]
+}
+
+/// One row per issued password-reset link. Only the SHA-256 of the raw token is stored, so a
+/// database read cannot be turned into a working reset link. Single use via `usedAt`.
+model PasswordResetToken {
+  id        String    @id @default(uuid())
+  userId    String
+  tokenHash String    @unique @db.Char(64)
+  expiresAt DateTime  @db.Timestamptz(3)
+  usedAt    DateTime? @db.Timestamptz(3)
+  createdAt DateTime  @default(now()) @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
 }
 
 model PreAuthCsrf {

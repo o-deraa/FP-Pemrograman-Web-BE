@@ -2,11 +2,61 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { Router, type Request, type Response, type RequestHandler } from "express";
 import { SignJWT, jwtVerify, errors } from "jose";
 import argon2 from "argon2";
-import { prismaAuthStore, type AuthStore, type SessionRecord, type UserRecord } from "./store";
+import { prismaAuthStore, type AuthStore, type PasswordResetStore, type SessionRecord, type UserRecord } from "./store";
+import { prismaPasswordResetStore } from "./password-reset-store";
 import { prismaRateLimitStore, rateKey, type RateLimitStore, type RateBucket } from "./rate-limit";
+import { mailTransport } from "../../lib/mail";
 import {
-  RATE_LIMIT_WINDOW_MS, SESSION_COOKIE_MAX_AGE_SECONDS, SESSION_TOKEN_MAX_AGE, SESSION_TTL_MS,
+  FORGOT_EMAIL_LIMIT,
+  FORGOT_EMAIL_WINDOW_MS,
+  FORGOT_IP_LIMIT,
+  FORGOT_IP_WINDOW_MS,
+  PASSWORD_MAX_LENGTH,
+  PASSWORD_MIN_LENGTH,
+  RATE_LIMIT_WINDOW_MS,
+  RESET_IP_LIMIT,
+  RESET_IP_WINDOW_MS,
+  RESET_TOKEN_TTL_MS,
+  SESSION_COOKIE_MAX_AGE_SECONDS,
+  SESSION_TOKEN_MAX_AGE,
+  SESSION_TTL_MS,
+  ERROR_CODES,
 } from "../../constants/domain";
+
+/**
+ * A fixed, never-compared password used only to spend the same argon2 time on the
+ * forgot-password path when an address does not exist. Keeping the work identical is what stops
+ * response timing from revealing whether an account is registered.
+ */
+const DUMMY_PASSWORD_FOR_TIMING = "jaga-parkir-timing-equaliser-not-a-real-password";
+export const RESET_INVALID_MESSAGE = "Tautan tidak valid atau sudah kedaluwarsa.";
+
+/**
+ * Sends the reset link. The raw token appears only in the link fragment, so it never reaches a
+ * server access log or a Referer header. Nothing here logs the address, the body, or the token.
+ */
+async function sendResetMail(to: string, rawToken: string, origin: string): Promise<void> {
+  const transport = await mailTransport();
+  const link = `${origin}/atur-ulang-kata-sandi#token=${rawToken}`;
+  const result = await transport.send({
+    to,
+    subject: "Atur ulang kata sandi Jaga Parkir",
+    text: [
+      "Seseorang meminta pengaturan ulang kata sandi untuk akun Jaga Parkir ini.",
+      "",
+      "Buka tautan berikut untuk membuat kata sandi baru. Tautan berlaku 30 menit dan hanya",
+      "dapat dipakai sekali:",
+      "",
+      link,
+      "",
+      "Abaikan email ini jika Anda tidak meminta pengaturan ulang. Kata sandi lama tetap berlaku.",
+      "",
+      "Jaga Parkir - simulasi akademik, bukan layanan resmi Dishub.",
+    ].join("\n"),
+  });
+  // Only the message id and outcome are logged.
+  console.log(`[auth] reset mail ${result.delivered ? "terkirim" : "gagal"} via ${result.transport}: ${result.messageId}`);
+}
 
 const token = () => randomBytes(32).toString("hex");
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -86,14 +136,14 @@ export async function resolveOptionalViewer(
   return user ? { userId: user.id, role: user.role } : null;
 }
 
-export function createAuthRouter(store: AuthStore = prismaAuthStore, config: AuthConfig, rateStore: RateLimitStore = prismaRateLimitStore): Router {
+export function createAuthRouter(store: AuthStore = prismaAuthStore, config: AuthConfig, rateStore: RateLimitStore = prismaRateLimitStore, resetStore: PasswordResetStore = prismaPasswordResetStore): Router {
   const router = Router();
   router.use((_req, res, next) => { res.setHeader("Cache-Control", "no-store"); next(); });
   const limited = (res: Response, bucket: RateBucket, now: Date) => {
     res.setHeader("Retry-After", String(Math.max(1, Math.ceil((bucket.expiresAt.getTime() - now.getTime()) / 1000))));
     error(res, 429, "RATE_LIMITED", "Terlalu banyak permintaan. Coba lagi nanti.");
   };
-  async function reserveIp(req: Request, res: Response, domain: "login-ip" | "register-ip" | "csrf-ip", windowMs: number, limit: number) {
+  async function reserveIp(req: Request, res: Response, domain: "login-ip" | "register-ip" | "csrf-ip" | "forgot-ip" | "reset-ip", windowMs: number, limit: number) {
     const now = new Date();
     const bucket = await rateStore.increment(rateKey(config.secret, domain, req.ip ?? ""), now, windowMs, limit);
     if (bucket.count <= limit) return true;
@@ -212,6 +262,83 @@ export function createAuthRouter(store: AuthStore = prismaAuthStore, config: Aut
     if (!user) { error(res, 401, "UNAUTHENTICATED", "Sesi tidak valid."); return; }
     res.json({ data: publicUser(user) });
   }));
+  /**
+   * POST /password/forgot
+   *
+   * Always answers 202 with the same body, whether or not the address is registered. Both branches
+   * also perform one argon2 hash of equal cost so the response time does not reveal existence: the
+   * hit path hashes nothing itself, so it borrows the same dummy work the miss path needs.
+   * CSRF: required, same rule as register (pre-auth token, no session needed).
+   */
+  router.post("/password/forgot", handle(async (req, res) => {
+    if (!await reserveIp(req, res, "forgot-ip", FORGOT_IP_WINDOW_MS, FORGOT_IP_LIMIT)) return;
+    const ctx = await context(req, res); if (!ctx) return;
+    const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+    if (!email || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      error(res, 422, "VALIDATION_ERROR", "Data tidak valid."); return;
+    }
+    // Per-address throttle on the HMAC of the address, so the bucket key is never a plain address.
+    const emailKey = rateKey(config.secret, "forgot-email", email);
+    const emailBucket = await rateStore.increment(emailKey, new Date(), FORGOT_EMAIL_WINDOW_MS, FORGOT_EMAIL_LIMIT);
+    if (emailBucket.count > FORGOT_EMAIL_LIMIT) { limited(res, emailBucket, new Date()); return; }
+
+    const now = new Date();
+    const user = await store.findUser(email);
+    // Equal-cost work on both branches: the miss path pays one argon2 hash, so the hit path pays
+    // the same one before doing anything else. Without this the two branches differ by the cost of
+    // a hash, which is measurable over the network.
+    await argon2.hash(DUMMY_PASSWORD_FOR_TIMING);
+    if (user) {
+      // Everything that can fail only on the hit path is contained here. If it escaped, a 500 or
+      // 503 would occur for a registered address and never for an unknown one, which is the same
+      // account-enumeration leak the identical response body exists to prevent. A storage failure
+      // therefore still answers 202; the operator sees the failure in the server log instead.
+      try {
+        const rawToken = token();
+        await resetStore.createReset(digest(rawToken), user.id, new Date(now.getTime() + RESET_TOKEN_TTL_MS), now);
+        // Fire-and-forget: mail latency must not enter the response time. The catch logs a fixed
+        // string with no address and no token.
+        void sendResetMail(user.email, rawToken, config.origin).catch(() => {
+          console.error("[auth] Pengiriman email atur ulang gagal.");
+        });
+      } catch {
+        console.error("[auth] Gagal membuat token atur ulang; periksa migrasi PasswordResetToken.");
+      }
+    }
+    // Identical response on both branches: same status, same body, same headers.
+    res.status(202).json({ data: { message: "Jika email terdaftar, tautan atur ulang kata sandi akan dikirim." } });
+  }));
+
+  /**
+   * POST /password/reset
+   *
+   * One generic error for missing, expired, and already-used tokens, so the response cannot be
+   * used to learn which of those applies.
+   */
+  router.post("/password/reset", handle(async (req, res) => {
+    if (!await reserveIp(req, res, "reset-ip", RESET_IP_WINDOW_MS, RESET_IP_LIMIT)) return;
+    const ctx = await context(req, res); if (!ctx) return;
+    const rawTokenValue = req.body?.token;
+    const newPassword = req.body?.newPassword;
+    if (typeof rawTokenValue !== "string" || !/^[a-f0-9]{64}$/.test(rawTokenValue)
+      || typeof newPassword !== "string"
+      || newPassword.length < PASSWORD_MIN_LENGTH || newPassword.length > PASSWORD_MAX_LENGTH) {
+      error(res, 422, "VALIDATION_ERROR", "Data tidak valid."); return;
+    }
+
+    const now = new Date();
+    const tokenHash = digest(rawTokenValue);
+    const row = await resetStore.findUsableReset(tokenHash, now);
+    if (!row) { error(res, 400, ERROR_CODES.RESET_TOKEN_INVALID, RESET_INVALID_MESSAGE); return; }
+
+    const passwordHash = await argon2.hash(newPassword);
+    const done = await resetStore.completeReset(tokenHash, row.userId, passwordHash, now);
+    // A concurrent submit of the same link loses here; it gets the same message as a stale token.
+    if (!done) { error(res, 400, ERROR_CODES.RESET_TOKEN_INVALID, RESET_INVALID_MESSAGE); return; }
+    // No session is created: the user signs in again with the new password.
+    res.status(204).end();
+  }));
+
   return router;
 }
 
