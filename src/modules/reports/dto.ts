@@ -135,8 +135,6 @@ function baseSummary(report: ReportRecord) {
     status: report.status,
     occurredAt: report.occurredAt.toISOString(),
     createdAt: report.createdAt.toISOString(),
-    rejectionReason: report.rejectionReason,
-    duplicateOfReportId: report.duplicateOfReportId,
     ...publicLocationFields(report),
   };
 
@@ -146,6 +144,19 @@ function baseSummary(report: ReportRecord) {
   }
 
   return summary;
+}
+
+/**
+ * Moderation outcome fields. Owner and admin only: `rejectionReason` and
+ * `duplicateOfReportId` describe an administrative decision about the report, not a fact
+ * about the incident, so they must never reach an anonymous caller. Kept out of
+ * `baseSummary` so a new public builder cannot inherit them by accident.
+ */
+function moderationFields(report: ReportRecord) {
+  return {
+    rejectionReason: report.rejectionReason,
+    duplicateOfReportId: report.duplicateOfReportId,
+  };
 }
 
 export function toPublicReportSummary(report: ReportRecord) {
@@ -158,6 +169,7 @@ export function toPublicReportSummary(report: ReportRecord) {
 export function toOwnerReportSummary(report: ReportRecord) {
   return {
     ...baseSummary(report),
+    ...moderationFields(report),
     view: "OWNER" as const,
   };
 }
@@ -175,6 +187,7 @@ function activeTeamId(report: ReportRecord): string | null {
 export function toAdminReportSummary(report: ReportRecord) {
   return {
     ...baseSummary(report),
+    ...moderationFields(report),
     view: "ADMIN" as const,
     parkingLocationId: report.parkingLocationId,
     teamId: activeTeamId(report),
@@ -241,6 +254,7 @@ function privateDetailFields(report: ReportRecord) {
 export function toOwnerReportDetail(report: ReportRecord) {
   return {
     ...baseSummary(report),
+    ...moderationFields(report),
     ...privateDetailFields(report),
     view: "OWNER" as const,
   };
@@ -249,6 +263,7 @@ export function toOwnerReportDetail(report: ReportRecord) {
 export function toAdminReportDetail(report: ReportRecord) {
   return {
     ...baseSummary(report),
+    ...moderationFields(report),
     ...privateDetailFields(report),
     view: "ADMIN" as const,
     publishLocation: report.publishLocation,

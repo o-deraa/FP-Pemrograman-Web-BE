@@ -3338,14 +3338,6 @@ components:
         createdAt:
           type: string
           format: date-time
-        rejectionReason:
-          oneOf:
-          - $ref: '#/components/schemas/RejectionReason'
-          - type: 'null'
-        duplicateOfReportId:
-          oneOf:
-          - $ref: '#/components/schemas/Id'
-          - type: 'null'
         parkingLocationId:
           description: Lokasi parkir kanonis yang ditautkan laporan, atau null bila tidak ada.
           oneOf:
@@ -3384,6 +3376,22 @@ components:
           type: number
           minimum: -180
           maximum: 180
+    ReportModerationFields:
+      type: object
+      description: |-
+        Moderation outcome. Owner and admin views only. `rejectionReason` and
+        `duplicateOfReportId` describe an administrative decision about the report, not a
+        fact about the incident, so no public schema may reference this block.
+      required: [rejectionReason, duplicateOfReportId]
+      properties:
+        rejectionReason:
+          oneOf:
+          - $ref: '#/components/schemas/RejectionReason'
+          - type: 'null'
+        duplicateOfReportId:
+          oneOf:
+          - $ref: '#/components/schemas/Id'
+          - type: 'null'
     PublicReportSummary:
       allOf:
       - $ref: '#/components/schemas/ReportSummaryFields'
@@ -3397,6 +3405,7 @@ components:
     OwnerReportSummary:
       allOf:
       - $ref: '#/components/schemas/ReportSummaryFields'
+      - $ref: '#/components/schemas/ReportModerationFields'
       - type: object
         required: [view]
         properties:
@@ -3445,6 +3454,7 @@ components:
     OwnerReportDetail:
       allOf:
       - $ref: '#/components/schemas/ReportSummaryFields'
+      - $ref: '#/components/schemas/ReportModerationFields'
       - $ref: '#/components/schemas/PrivateReportFields'
       - type: object
         required: [view]
@@ -3457,6 +3467,7 @@ components:
     AdminReportDetail:
       allOf:
       - $ref: '#/components/schemas/ReportSummaryFields'
+      - $ref: '#/components/schemas/ReportModerationFields'
       - $ref: '#/components/schemas/PrivateReportFields'
       - type: object
         required: [view, publishLocation]
