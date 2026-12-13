@@ -30,10 +30,17 @@ const CANONICAL_ELIGIBLE_STATUSES = new Set<ReportStatus>([
   "SELESAI",
 ]);
 
+/** Statuses an anonymous caller may see, once the report is published. */
+const PUBLIC_STATUSES = ["TERVERIFIKASI", "DITUGASKAN", "DITINDAKLANJUTI", "SELESAI"] as const;
+
 const REPORT_INCLUDE = {
   evidence: { orderBy: { createdAt: "asc" as const } },
   statusLogs: { orderBy: { createdAt: "asc" as const } },
   teamAssignments: { orderBy: { assignedAt: "asc" as const } },
+  /** Canonical location: the public view takes its coordinates and name from here. */
+  parkingLocation: {
+    select: { id: true, name: true, status: true, latitude: true, longitude: true, isPublic: true },
+  },
 } satisfies Prisma.ReportInclude;
 
 type PrismaReportWithRelations = Prisma.ReportGetPayload<{ include: typeof REPORT_INCLUDE }>;
@@ -92,6 +99,16 @@ function mapReport(row: PrismaReportWithRelations): ReportRecord {
       completedAt: a.completedAt,
       note: a.note,
     })),
+    parkingLocation: row.parkingLocation
+      ? {
+          id: row.parkingLocation.id,
+          name: row.parkingLocation.name,
+          status: row.parkingLocation.status,
+          latitude: Number(row.parkingLocation.latitude),
+          longitude: Number(row.parkingLocation.longitude),
+          isPublic: row.parkingLocation.isPublic,
+        }
+      : null,
   };
 }
 
@@ -103,6 +120,8 @@ function buildMapWhere(query: MapReportsQuery, publicOnly: boolean): Prisma.Repo
       ? {
           publishLocation: true,
           publicLocationApprovedAt: { not: null },
+          // A marker without a published canonical location has no public position.
+          parkingLocation: { is: { isPublic: true, status: "RESMI_AKTIF" } },
         }
       : {}),
     ...(query.categoryId ? { categoryId: query.categoryId } : {}),
@@ -132,6 +151,19 @@ export class PrismaReportsStore implements ReportsStore {
         throw new ReportForbidden("Parameter mine=true hanya untuk akun MASYARAKAT.");
       }
       where.reporterId = viewer.userId;
+    }
+
+    // Anonymous and other-citizen reads are limited to published reports, so the list
+    // cannot reveal DIAJUKAN, DITINJAU, DITOLAK, or anything not yet approved for publication.
+    // A status filter from the client narrows this set and can never widen it.
+    if (!query.mine && viewer?.role !== "ADMIN") {
+      const requested = (query.statuses ?? []).filter((status) =>
+        (PUBLIC_STATUSES as readonly string[]).includes(status),
+      );
+      const allowed = requested.length > 0 ? requested : [...PUBLIC_STATUSES];
+      where.status = allowed.length === 1 ? allowed[0] : { in: allowed };
+      where.publishLocation = true;
+      where.publicLocationApprovedAt = { not: null };
     }
 
     if (query.search) {

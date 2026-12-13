@@ -54,7 +54,7 @@ export const prismaRateLimitStore: RateLimitStore = {
   },
 };
 
-export function rateKey(secret: Uint8Array, domain: "login-account" | "login-ip" | "register-ip" | "csrf-ip", identity: string): string {
+export function rateKey(secret: Uint8Array, domain: "login-account" | "login-ip" | "register-ip" | "csrf-ip" | "public-jukir-ip", identity: string): string {
   return createHmac("sha256", secret).update(`auth-rate:v1:${domain}:`).update(identity).digest("hex");
 }
 

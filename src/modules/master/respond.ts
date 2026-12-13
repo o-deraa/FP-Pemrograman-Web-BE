@@ -79,6 +79,12 @@ export const invalidBody = (res: Response, message: string) =>
 export const unauthenticated = (res: Response) =>
   fail(res, 401, ERROR_CODES.UNAUTHENTICATED, "Sesi tidak valid.");
 
+/** 429 with Retry-After, matching the auth module's rate-limit response convention. */
+export const limited = (res: Response, bucket: { expiresAt: Date }, now: Date) => {
+  res.setHeader("Retry-After", String(Math.max(1, Math.ceil((bucket.expiresAt.getTime() - now.getTime()) / 1000))));
+  return fail(res, 429, ERROR_CODES.RATE_LIMITED, "Terlalu banyak permintaan. Coba lagi nanti.");
+};
+
 export const ok = <T>(res: Response, data: T) => res.json({ data });
 
 export const okPaged = <T>(res: Response, data: T[], page: number, limit: number, total: number) =>

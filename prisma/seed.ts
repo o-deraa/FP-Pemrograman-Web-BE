@@ -38,11 +38,13 @@ async function main() {
       id:locationId, code:`LOC-DEMO-${String(i).padStart(2,'0')}`, name:`Titik Parkir Simulasi ${i}`,
       addressNote: "Data fiktif untuk keperluan akademik; bukan titik resmi Dishub",
       latitude: -7.26 - (i * 0.003), longitude: 112.72 + (i*0.002), status: i===8 ? "MENUNGGU_VERIFIKASI" : "RESMI_AKTIF", sourceType: "SIMULASI",
-    }, update: {} });
+      // Only the active demo locations are meant to be seen publicly (fail-closed default).
+      isPublic: i !== 8,
+    }, update: { isPublic: i !== 8 } });
   }
   for (let i=1;i<=12;i++) {
     const attendantId = id(`attendant-${i}`);
-    await prisma.parkingAttendant.upsert({ where: { id:attendantId }, create: { id:attendantId, code:`JKS-DEMO-${String(i).padStart(3,'0')}`, name:`Petugas Simulasi ${i}`, sourceType:"SIMULASI" }, update: {} });
+    await prisma.parkingAttendant.upsert({ where: { id:attendantId }, create: { id:attendantId, code:`JKS-DEMO-${String(i).padStart(3,'0')}`, name:`Petugas Simulasi ${i}`, sourceType:"SIMULASI", isPublic: true }, update: { isPublic: true } });
     await prisma.attendantCard.upsert({ where: { id:id(`card-${i}`) }, create: {
       id:id(`card-${i}`), attendantId, cardNumber:`KTA-DEMO-${String(i).padStart(3,'0')}`,
       status: i===11 ? "DIBEKUKAN" : i===12 ? "DICABUT" : "AKTIF",
@@ -59,14 +61,25 @@ async function main() {
     const duplicate=(status==="DITOLAK" && i>7);
     const canonical=duplicate ? i-2 : i;
     const reference=duplicate ? id(`report-${canonical}`) : null;
+    const publishable = ["TERVERIFIKASI", "DITUGASKAN", "DITINDAKLANJUTI", "SELESAI"].includes(status);
+    const approvedAt = new Date(Date.UTC(2026, 10, 2 + (canonical % 20), 9, 0));
     const info={ title:`Dugaan pelanggaran parkir simulasi ${i}`, description:`Data demo fiktif untuk pengujian proses bisnis dan dashboard (${i}).`,
       status, rejectionReason: duplicate ? "DUPLIKAT" as const : status==="DITOLAK" ? "BUKTI_TIDAK_MEMADAI" as const : null,
       duplicateOfReportId: reference, parkingLocationId:id(`location-${((canonical-1)%8)+1}`),
       categoryId:id(`category-${((canonical-1)%5)+1}`), reporterId:id(`user-${((i-1)%3)+1}`),
       latitude:-7.26,longitude:112.72,occurredAt:new Date(Date.UTC(2026,10,1+canonical%27,10,0)),
-      locationSource:"MANUAL" as const, locationConfirmed:true, publishLocation:false,
+      locationSource:"MANUAL" as const, locationConfirmed:true,
+      // Published fixtures are exactly the ones whose status is eligible for publication;
+      // DIAJUKAN, DITINJAU, and DITOLAK stay private (no publication approval).
+      publishLocation: publishable,
+      publicLocationApprovedAt: publishable ? approvedAt : null,
+      publicDescription: publishable ? `Ringkasan publik simulasi ${i}: laporan ini telah diverifikasi dan ditayangkan sebagai dugaan pelanggaran.` : null,
     };
-    await prisma.report.upsert({ where:{id:reportId}, create:{id:reportId, publicCode:`PW-DEMO-${String(i).padStart(3,'0')}`,...info}, update:{} });
+    await prisma.report.upsert({ where:{id:reportId}, create:{id:reportId, publicCode:`PW-DEMO-${String(i).padStart(3,'0')}`,...info}, update:{
+      publishLocation: info.publishLocation,
+      publicLocationApprovedAt: info.publicLocationApprovedAt,
+      publicDescription: info.publicDescription,
+    }});
     // Build realistic status history (no illegal status jumps in fixtures).
     const transitions = status === "DITOLAK"
       ? ["DIAJUKAN", "DITINJAU", "DITOLAK"] as const

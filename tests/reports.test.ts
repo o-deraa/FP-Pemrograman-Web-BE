@@ -213,13 +213,10 @@ test("public DTO hides coordinates until verified and publishLocation is approve
       evidence: [{ storageKey: "private/ev-1.jpg", mimeType: "image/jpeg", sizeBytes: 50000 }],
     });
 
+    // DIAJUKAN is not a public record: an anonymous caller must not learn it exists.
     const initialRes = await fetch(`${baseUrl}/reports/${report.id}`);
-    assert.equal(initialRes.status, 200);
-    const initialJson = (await initialRes.json()) as { data: Record<string, unknown> };
-    assert.equal(initialJson.data.view, "PUBLIC");
-    assert.equal(initialJson.data.location, undefined);
-    assert.equal(initialJson.data.reporterId, undefined);
-    assert.equal(initialJson.data.evidence, undefined);
+    assert.equal(initialRes.status, 404);
+    assert.equal(JSON.stringify(await initialRes.json()).includes("minimarket"), false);
 
     await reportsStore.reviewReport(report.id, admin.id, "Mulai pemeriksaan");
     await reportsStore.decideReport(report.id, admin.id, {
@@ -227,10 +224,9 @@ test("public DTO hides coordinates until verified and publishLocation is approve
       publishLocation: false,
     });
 
+    // Verified but not published is still private.
     const verifiedUnpublishedRes = await fetch(`${baseUrl}/reports/${report.id}`);
-    const verifiedUnpublishedJson = (await verifiedUnpublishedRes.json()) as { data: Record<string, unknown> };
-    assert.equal(verifiedUnpublishedJson.data.status, "TERVERIFIKASI");
-    assert.equal(verifiedUnpublishedJson.data.location, undefined);
+    assert.equal(verifiedUnpublishedRes.status, 404);
 
     await reportsStore.updatePublication(report.id, admin.id, {
       publishLocation: true,
@@ -239,14 +235,29 @@ test("public DTO hides coordinates until verified and publishLocation is approve
     });
 
     const publishedRes = await fetch(`${baseUrl}/reports/${report.id}`);
+    assert.equal(publishedRes.status, 200);
     const publishedJson = (await publishedRes.json()) as {
-      data: { location?: { latitude: number; longitude: number }; publicDescription?: string };
+      data: {
+        location?: { latitude: number; longitude: number };
+        publicDescription?: string;
+        parkingLocationId?: string;
+        parkingLocationName?: string;
+        reporterId?: unknown;
+        evidence?: unknown;
+        description?: unknown;
+      };
     };
+    // The published position comes from the canonical parking location record.
     assert.deepEqual(publishedJson.data.location, {
       latitude: -7.2912345,
       longitude: 112.7987654,
     });
+    assert.equal(publishedJson.data.parkingLocationId, locId);
+    assert.equal(publishedJson.data.parkingLocationName, "Jl. Keputih Tegal");
     assert.equal(publishedJson.data.publicDescription, "Dugaan pungutan tidak sesuai tarif resmi.");
+    assert.equal(publishedJson.data.reporterId, undefined);
+    assert.equal(publishedJson.data.evidence, undefined);
+    assert.equal(publishedJson.data.description, undefined);
   } finally {
     server.close();
   }
@@ -396,10 +407,10 @@ test("publication toggle hides exact coordinates on revoke without changing stat
     assert.equal(revoked.status, "TERVERIFIKASI");
     assert.equal(revoked.publishLocation, false);
 
+    // Revoking publication removes the report from public view entirely.
     const pubRes = await fetch(`${baseUrl}/reports/${r.id}`);
-    const pubJson = (await pubRes.json()) as { data: Record<string, unknown> };
-    assert.equal(pubJson.data.location, undefined);
-    assert.equal(pubJson.data.publicDescription, undefined);
+    assert.equal(pubRes.status, 404);
+    assert.equal(JSON.stringify(await pubRes.json()).includes("trotoar"), false);
   } finally {
     server.close();
   }
@@ -434,11 +445,21 @@ test("GET /reports supports multi-status CSV and rejects empty, duplicate, or in
     });
     await reportsStore.reviewReport(r2.id, admin.id);
 
+    // The query is parsed as before, but an anonymous caller only sees published statuses.
+    // Internal statuses in the CSV are simply filtered out instead of being served.
     const csvRes = await fetch(`${baseUrl}/reports?status=DIAJUKAN,DITINJAU`);
     assert.equal(csvRes.status, 200);
     const csvJson = (await csvRes.json()) as { data: Array<{ id: string }>; meta: { pagination: { total: number } } };
-    assert.equal(csvJson.meta.pagination.total, 2);
-    assert.deepEqual(new Set(csvJson.data.map((item) => item.id)), new Set([r1.id, r2.id]));
+    assert.equal(csvJson.meta.pagination.total, 0);
+    assert.deepEqual(csvJson.data, []);
+
+    // The same CSV is still served in full to an administrator.
+    const adminCsvCookie = await loginCookie(baseUrl, admin.email);
+    const adminCsvRes = await fetch(`${baseUrl}/reports?status=DIAJUKAN,DITINJAU`, { headers: { Cookie: adminCsvCookie } });
+    assert.equal(adminCsvRes.status, 200);
+    const adminCsv = (await adminCsvRes.json()) as { data: Array<{ id: string }>; meta: { pagination: { total: number } } };
+    assert.equal(adminCsv.meta.pagination.total, 2);
+    assert.deepEqual(new Set(adminCsv.data.map((item) => item.id)), new Set([r1.id, r2.id]));
 
     for (const invalidQuery of [
       "status=",
@@ -545,6 +566,8 @@ test("Public and Admin Map APIs enforce status rules, bbox validation, paginatio
       "id",
       "location",
       "occurredAt",
+      "parkingLocationId",
+      "parkingLocationName",
       "publicCode",
       "publicationLabel",
       "status",
@@ -609,7 +632,10 @@ test("Public and Admin Map APIs enforce status rules, bbox validation, paginatio
     const publicList = (await publicListRes.json()) as { data: Array<Record<string, unknown>> };
     const publicRow = publicList.data.find((row) => row.id === published.id)!;
     assert.equal(publicRow.view, "PUBLIC");
-    for (const field of ["parkingLocationId", "teamId", "publishLocation", "description"]) {
+    // The public row names the canonical location but keeps every admin/private field out.
+    assert.equal(publicRow.parkingLocationId, locId);
+    assert.equal(publicRow.parkingLocationName, "Jl. Keputih Tegal");
+    for (const field of ["teamId", "publishLocation", "description"]) {
       assert.equal(field in publicRow, false, `${field} tidak boleh muncul di daftar publik`);
     }
 
@@ -657,9 +683,9 @@ test("Authorized evidence signed URLs are returned to owner and admin, never to 
     });
 
     const pubRes = await fetch(`${baseUrl}/reports/${report.id}`);
-    const pubJson = (await pubRes.json()) as { data: Record<string, unknown> };
-    assert.equal(pubJson.data.evidence, undefined);
-    assert.equal(JSON.stringify(pubJson).includes("secret-key.jpg"), false);
+    // The report is still DIAJUKAN, so an anonymous caller gets 404 and no evidence key.
+    assert.equal(pubRes.status, 404);
+    assert.equal(JSON.stringify(await pubRes.json()).includes("secret-key.jpg"), false);
 
     const ownerRes = await fetch(`${baseUrl}/reports/${report.id}`, {
       headers: { Cookie: citizenCookie },
@@ -940,4 +966,137 @@ test("reports PostgreSQL test guard fails closed on partial, pooler, or mismatch
       }),
     /mismatch/,
   );
+});
+
+test("anonymous report list only returns published reports, never internal statuses or QA fixtures", async () => {
+  const { server, baseUrl, reportsStore, catId, locId, citizen, admin } = await setupServer();
+  try {
+    const draft = async (title: string) =>
+      reportsStore.createReport({
+        reporterId: citizen.id,
+        categoryId: catId,
+        parkingLocationId: locId,
+        title,
+        description: "Deskripsi lengkap minimal dua puluh karakter untuk pengujian daftar publik.",
+        occurredAt: new Date("2026-12-09T08:00:00Z"),
+        latitude: -7.29,
+        longitude: 112.79,
+        locationSource: "MANUAL",
+        locationConfirmed: true,
+        evidence: [{ storageKey: `private/${title}.jpg`, mimeType: "image/jpeg", sizeBytes: 2048 }],
+      });
+
+    const published = await draft("Laporan tayang");
+    await reportsStore.reviewReport(published.id, admin.id);
+    await reportsStore.decideReport(published.id, admin.id, { decision: "TERIMA", publishLocation: true });
+
+    // Verified but unpublished, mimicking a QA fixture that must stay hidden.
+    const qaFixture = await draft("QA-Ode publikasi");
+    await reportsStore.reviewReport(qaFixture.id, admin.id);
+    await reportsStore.decideReport(qaFixture.id, admin.id, { decision: "TERIMA", publishLocation: false });
+
+    // DIAJUKAN, DITINJAU, and DITOLAK must never appear.
+    const submitted = await draft("Masih diajukan");
+    const reviewed = await draft("Sedang ditinjau");
+    await reportsStore.reviewReport(reviewed.id, admin.id);
+    const rejected = await draft("Sudah ditolak");
+    await reportsStore.reviewReport(rejected.id, admin.id);
+    await reportsStore.decideReport(rejected.id, admin.id, { decision: "TOLAK", rejectionReason: "BUKTI_TIDAK_MEMADAI" });
+
+    const response = await fetch(`${baseUrl}/reports?limit=50`);
+    assert.equal(response.status, 200);
+    const body = (await response.json()) as { data: Array<Record<string, unknown>>; meta: { pagination: { total: number } } };
+    assert.equal(body.meta.pagination.total, 1);
+    assert.deepEqual(body.data.map((row) => row.id), [published.id]);
+
+    const statuses = new Set(body.data.map((row) => row.status));
+    for (const hidden of ["DIAJUKAN", "DITINJAU", "DITOLAK"]) {
+      assert.equal(statuses.has(hidden), false, hidden);
+    }
+    const serialized = JSON.stringify(body);
+    assert.equal(serialized.includes("QA-Ode"), false);
+    assert.equal(serialized.includes(submitted.id), false);
+    assert.equal(serialized.includes(reviewed.id), false);
+    assert.equal(serialized.includes(rejected.id), false);
+
+    // A status filter cannot widen the public rule.
+    const bypass = await (await fetch(`${baseUrl}/reports?status=DIAJUKAN,DITINJAU,DITOLAK`)).json() as { meta: { pagination: { total: number } } };
+    assert.equal(bypass.meta.pagination.total, 0);
+  } finally {
+    server.close();
+  }
+});
+
+test("public map markers use the canonical parking location coordinates", async () => {
+  const { server, baseUrl, reportsStore, catId, locId, citizen, admin } = await setupServer();
+  try {
+    // The location sits somewhere the reporter's own fix does not.
+    reportsStore.locations.set(locId, {
+      id: locId,
+      name: "Jl. Keputih Tegal",
+      latitude: -7.3,
+      longitude: 112.8,
+      status: "RESMI_AKTIF",
+      isPublic: true,
+    });
+
+    const report = await reportsStore.createReport({
+      reporterId: citizen.id,
+      categoryId: catId,
+      parkingLocationId: locId,
+      title: "Marka parkir liar di badan jalan",
+      description: "Deskripsi lengkap minimal dua puluh karakter untuk pengujian koordinat kanonis.",
+      occurredAt: new Date("2026-12-10T08:00:00Z"),
+      latitude: -7.2912345,
+      longitude: 112.7987654,
+      locationSource: "DEVICE_GPS",
+      locationConfirmed: true,
+      evidence: [{ storageKey: "private/ev-canon.jpg", mimeType: "image/jpeg", sizeBytes: 2048 }],
+    });
+    await reportsStore.reviewReport(report.id, admin.id);
+    await reportsStore.decideReport(report.id, admin.id, { decision: "TERIMA", publishLocation: true });
+
+    const response = await fetch(`${baseUrl}/map/reports`);
+    assert.equal(response.status, 200);
+    const body = (await response.json()) as { data: Array<Record<string, unknown>> };
+    assert.equal(body.data.length, 1);
+    const marker = body.data[0];
+    assert.deepEqual(marker.location, { latitude: -7.3, longitude: 112.8 });
+    assert.equal(marker.parkingLocationId, locId);
+    assert.equal(marker.parkingLocationName, "Jl. Keputih Tegal");
+  } finally {
+    server.close();
+  }
+});
+
+test("public report payloads carry no reporter identity, private coordinates, or evidence", async () => {
+  const { server, baseUrl, reportsStore, catId, locId, citizen, admin } = await setupServer();
+  try {
+    const report = await reportsStore.createReport({
+      reporterId: citizen.id,
+      categoryId: catId,
+      parkingLocationId: locId,
+      title: "Pungutan liar di lahan kosong",
+      description: "Deskripsi privat yang tidak boleh tampil di halaman publik mana pun.",
+      occurredAt: new Date("2026-12-11T08:00:00Z"),
+      latitude: -7.2912345,
+      longitude: 112.7987654,
+      locationSource: "DEVICE_GPS",
+      locationConfirmed: true,
+      evidence: [{ storageKey: "private/ev-private.jpg", mimeType: "image/jpeg", sizeBytes: 2048 }],
+    });
+    await reportsStore.reviewReport(report.id, admin.id);
+    await reportsStore.decideReport(report.id, admin.id, { decision: "TERIMA", publishLocation: true });
+
+    const forDetail = await (await fetch(`${baseUrl}/reports/${report.id}`)).text();
+    const forList = await (await fetch(`${baseUrl}/reports?limit=10`)).text();
+    const forMap = await (await fetch(`${baseUrl}/map/reports`)).text();
+    for (const payload of [forDetail, forList, forMap]) {
+      for (const forbidden of [citizen.id, citizen.email, "ev-private.jpg", "Deskripsi privat", "locationNote"]) {
+        assert.equal(payload.includes(forbidden), false, forbidden);
+      }
+    }
+  } finally {
+    server.close();
+  }
 });

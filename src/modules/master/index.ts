@@ -2,6 +2,7 @@ import { Router, type RequestHandler } from "express";
 import type { AuthConfig } from "../auth/routes";
 import { requireRole, requireSession, requireSessionCsrf } from "../auth/routes";
 import type { AuthStore } from "../auth/store";
+import type { RateLimitStore } from "../auth/rate-limit";
 import { attendantsRouter } from "./attendants";
 import { cardsRouter } from "./cards";
 import { categoriesRouter } from "./categories";
@@ -16,6 +17,8 @@ export type MasterRouterDeps = {
   authConfig: AuthConfig;
   /** Override for tests; defaults to the Prisma-backed store. */
   store?: MasterStore;
+  /** Override for tests; defaults to the shared Prisma rate-limit store. */
+  rateStore?: RateLimitStore;
 };
 
 /**
@@ -26,7 +29,7 @@ export type MasterRouterDeps = {
  * order: CSRF is checked before the session so a cross-origin request cannot probe
  * whether a session exists.
  */
-export function createMasterRouter({ authStore, authConfig, store }: MasterRouterDeps): Router {
+export function createMasterRouter({ authStore, authConfig, store, rateStore }: MasterRouterDeps): Router {
   const dataStore = store ?? prismaMasterStore;
   const router = Router();
 
@@ -37,8 +40,8 @@ export function createMasterRouter({ authStore, authConfig, store }: MasterRoute
   const adminWrite: RequestHandler[] = [requireSessionCsrf(authStore, authConfig), ...adminRead];
 
   router.use(categoriesRouter(dataStore, adminWrite));
-  router.use(locationsRouter(dataStore, adminWrite));
-  router.use(attendantsRouter(dataStore, adminWrite));
+  router.use(locationsRouter(dataStore, { admin: adminWrite, authStore, authConfig }));
+  router.use(attendantsRouter(dataStore, { admin: adminWrite, authStore, authConfig, rateStore }));
   router.use(cardsRouter(dataStore, adminRead, adminWrite));
   router.use(placementsRouter(dataStore, adminRead, adminWrite));
   router.use(teamsRouter(dataStore, adminRead, adminWrite));

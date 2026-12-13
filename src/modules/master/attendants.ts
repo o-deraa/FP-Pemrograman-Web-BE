@@ -1,4 +1,7 @@
 import { Router, type RequestHandler } from "express";
+import type { AuthConfig } from "../auth/routes";
+import { resolveOptionalViewer } from "../auth/routes";
+import type { AuthStore } from "../auth/store";
 import { actorIdOf } from "./actor";
 import {
   optionalBoolean,
@@ -14,26 +17,48 @@ import {
   ok,
   okPaged,
   readFailure,
+  storeFailure,
   unauthenticated,
   writeFailure,
 } from "./respond";
 import type { MasterStore } from "./store";
 import { formatDateOnly } from "./dates";
 import { FIELD_LIMITS } from "./limits";
+import { isLocationPublic, toPublicAttendantView } from "./public";
+import type { RateLimitStore } from "../auth/rate-limit";
+import { publicRateLimit } from "./rate-limit";
 import { parseDateTime, parsePagination, parseSearch, parseUuid, pathParam, single } from "./validate";
 import { SIMULATION_NOTE, verifyAttendant } from "./verification";
 
 const CREATE_FIELDS = ["code", "name"] as const;
-const PATCH_FIELDS = ["name", "isActive"] as const;
+const PATCH_FIELDS = ["name", "isActive", "isPublic"] as const;
 
 /** A placement is active at `at` on the half-open interval [startAt, endAt). */
 const activeAt = (startAt: Date, endAt: Date | null, at: Date) =>
   startAt <= at && (endAt === null || endAt > at);
 
-export function attendantsRouter(store: MasterStore, admin: RequestHandler[]): Router {
-  const router = Router();
+export type AttendantsRouterDeps = {
+  admin: RequestHandler[];
+  authStore: AuthStore;
+  authConfig: AuthConfig;
+  /** Override for tests; defaults to the shared Prisma bucket store. */
+  rateStore?: RateLimitStore;
+};
 
-  router.get("/attendants", async (req, res) => {
+/** Public Jukir lookup limit: 30 requests per IP per minute. */
+const PUBLIC_WINDOW_MS = 60_000;
+const PUBLIC_LIMIT = 30;
+
+export function attendantsRouter(store: MasterStore, deps: AttendantsRouterDeps): Router {
+  const { admin, authStore, authConfig } = deps;
+  const router = Router();
+  const publicLimit = publicRateLimit(authConfig, {
+    windowMs: PUBLIC_WINDOW_MS,
+    limit: PUBLIC_LIMIT,
+    store: deps.rateStore,
+  });
+
+  router.get("/attendants", publicLimit, async (req, res) => {
     const raw = req.query as Record<string, unknown>;
 
     const pagination = parsePagination(raw);
@@ -51,6 +76,16 @@ export function attendantsRouter(store: MasterStore, admin: RequestHandler[]): R
       invalidQuery(res, name.message);
       return;
     }
+    const kta = single(raw, "kta");
+    if (!kta.ok) {
+      invalidQuery(res, kta.message);
+      return;
+    }
+    const location = single(raw, "location");
+    if (!location.ok) {
+      invalidQuery(res, location.message);
+      return;
+    }
     const locationId = single(raw, "locationId");
     if (!locationId.ok) {
       invalidQuery(res, locationId.message);
@@ -66,52 +101,87 @@ export function attendantsRouter(store: MasterStore, admin: RequestHandler[]): R
       parsedLocationId = parsed.value;
     }
 
+    let adminViewer = false;
     try {
-      const { rows, total } = await store.listAttendants({
-        code: parseSearch(code.value),
-        name: parseSearch(name.value),
-        locationId: parsedLocationId,
-        page: pagination.value.page,
-        limit: pagination.value.limit,
-        at: new Date(),
-      });
-      okPaged(res, rows, pagination.value.page, pagination.value.limit, total);
-    } catch (cause) {
-      readFailure(res, cause, "Data jukir belum bisa diakses.");
-    }
-  });
-
-  router.get("/attendants/:id", async (req, res) => {
-    const id = parseUuid(req.params.id, "id");
-    if (!id.ok) {
-      invalidQuery(res, id.message);
+      const viewer = await resolveOptionalViewer(req, authStore, authConfig);
+      adminViewer = viewer?.role === "ADMIN";
+    } catch {
+      storeFailure(res, "Layanan autentikasi tidak tersedia.");
       return;
     }
 
     try {
-      const attendant = await store.findAttendant(id.value);
-      if (!attendant) {
-        notFound(res, "Jukir tidak ditemukan.");
-        return;
-      }
-      const now = new Date();
-      // Same shape as the list endpoint: latest card status plus locations active now.
-      // No card number, no personal data.
-      ok(res, {
-        id: attendant.id,
-        code: attendant.code,
-        name: attendant.name,
-        isActive: attendant.isActive,
-        sourceType: attendant.sourceType,
-        cardStatus: attendant.cards[0]?.status ?? null,
-        currentLocations: attendant.assignments
-          .filter(a => activeAt(a.startAt, a.endAt, now))
-          .map(a => a.location),
+      const { rows, total } = await store.listAttendants({
+        code: parseSearch(code.value),
+        name: parseSearch(name.value),
+        kta: parseSearch(kta.value),
+        location: parseSearch(location.value),
+        locationId: parsedLocationId,
+        page: pagination.value.page,
+        limit: pagination.value.limit,
+        at: new Date(),
+        // Anonymous callers only see published attendants placed at published locations.
+        publicOnly: !adminViewer,
       });
+      const data: unknown[] = adminViewer ? rows : rows.map(toPublicAttendantView);
+      okPaged(res, data, pagination.value.page, pagination.value.limit, total);
     } catch (cause) {
       readFailure(res, cause, "Data jukir belum bisa diakses.");
     }
   });
+
+  /** Public code lookup so `/juru-parkir/:code` can resolve without a UUID. */
+  router.get("/attendants/code/:code", publicLimit, (req, res) => {
+    void lookup(req, res, { byCode: true });
+  });
+
+  router.get("/attendants/:id", publicLimit, (req, res) => {
+    void lookup(req, res, { byCode: false });
+  });
+
+  /**
+   * One handler for both identifier forms. A path segment that is not a UUID is treated
+   * as the public attendant code, which is what the public detail route passes.
+   */
+  async function lookup(req: import("express").Request, res: import("express").Response, opts: { byCode: boolean }) {
+    const raw = pathParam(opts.byCode ? req.params.code : req.params.id) ?? "";
+    if (opts.byCode) {
+      if (raw.length === 0 || raw.length > 40 || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(raw)) {
+        invalidQuery(res, "Format kode jukir tidak valid.");
+        return;
+      }
+    }
+
+    const parsedUuid = parseUuid(raw, "id");
+    const byCode = opts.byCode || !parsedUuid.ok;
+
+    let adminViewer = false;
+    try {
+      const viewer = await resolveOptionalViewer(req, authStore, authConfig);
+      adminViewer = viewer?.role === "ADMIN";
+    } catch {
+      storeFailure(res, "Layanan autentikasi tidak tersedia.");
+      return;
+    }
+
+    try {
+      const attendant = byCode
+        ? await store.findAttendantByCode(raw)
+        : await store.findAttendant(parsedUuid.value);
+      // A UUID that does not exist and a code that does not exist are the same 404.
+      if (!attendant || (!adminViewer && !attendant.isPublic)) {
+        notFound(res, "Jukir tidak ditemukan.");
+        return;
+      }
+      if (adminViewer) {
+        ok(res, attendant);
+        return;
+      }
+      ok(res, toPublicAttendantView(attendant));
+    } catch (cause) {
+      readFailure(res, cause, "Data jukir belum bisa diakses.");
+    }
+  }
 
   /**
    * Public administrative verification. An unknown but well-formed id returns 200 with
@@ -145,6 +215,17 @@ export function attendantsRouter(store: MasterStore, admin: RequestHandler[]): R
     const locationRequested = locationRaw.value !== undefined && locationRaw.value !== "";
     let location: { id: string; name: string; status: "RESMI_AKTIF" | "NONAKTIF" | "MENUNGGU_VERIFIKASI" } | null = null;
 
+    // Verification is public, so unpublished rows are treated as unknown rather than
+    // exposing their name or status to an anonymous caller.
+    let adminViewer = false;
+    try {
+      const viewer = await resolveOptionalViewer(req, authStore, authConfig);
+      adminViewer = viewer?.role === "ADMIN";
+    } catch {
+      storeFailure(res, "Layanan autentikasi tidak tersedia.");
+      return;
+    }
+
     if (locationRequested) {
       const parsedLocationId = parseUuid(locationRaw.value, "locationId");
       if (!parsedLocationId.ok) {
@@ -153,7 +234,7 @@ export function attendantsRouter(store: MasterStore, admin: RequestHandler[]): R
       }
       try {
         const found = await store.findLocation(parsedLocationId.value);
-        if (!found) {
+        if (!found || (!adminViewer && !isLocationPublic(found))) {
           notFound(res, "Lokasi tidak ditemukan.");
           return;
         }
@@ -167,7 +248,8 @@ export function attendantsRouter(store: MasterStore, admin: RequestHandler[]): R
     const at = atRaw.value ?? new Date();
 
     try {
-      const attendant = await store.findAttendant(id.value);
+      const found = await store.findAttendant(id.value);
+      const attendant = found && (adminViewer || found.isPublic) ? found : null;
       const outcome = verifyAttendant({ attendant, location, locationRequested, at });
       ok(res, {
         attendantId: id.value,
@@ -263,9 +345,21 @@ export function attendantsRouter(store: MasterStore, admin: RequestHandler[]): R
       invalidBody(res, isActive.message);
       return;
     }
+    const isPublic = optionalBoolean(body.value, "isPublic");
+    if (!isPublic.ok) {
+      invalidBody(res, isPublic.message);
+      return;
+    }
 
     try {
-      ok(res, await store.updateAttendant(id.value, { name: name.value, isActive: isActive.value }, actor));
+      ok(
+        res,
+        await store.updateAttendant(
+          id.value,
+          { name: name.value, isActive: isActive.value, isPublic: isPublic.value },
+          actor,
+        ),
+      );
     } catch (cause) {
       writeFailure(res, cause, "Data jukir belum bisa diperbarui.");
     }

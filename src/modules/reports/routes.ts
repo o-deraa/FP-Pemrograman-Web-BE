@@ -17,6 +17,7 @@ import {
   toPublicReportMarker,
   toPublicReportSummary,
   toPublicStatusLog,
+  isPubliclyVisible,
   type ReportRecord,
 } from "./dto";
 import {
@@ -349,6 +350,12 @@ export function reportsRouter(
           res.json({ data: toOwnerReportDetail(withSignedUrls) });
           return;
         }
+        // Anyone else, including anonymous callers, only sees published reports.
+        // An unpublished id is indistinguishable from an unknown one.
+        if (!isPubliclyVisible(report)) {
+          notFound(res);
+          return;
+        }
         res.json({ data: toPublicReportDetail(report) });
       } catch (cause) {
         readFailure(res, cause, "Gagal memuat detail laporan.");
@@ -382,6 +389,12 @@ export function reportsRouter(
         const logs = (await store.getReportLogs(id.value)) ?? [];
         const isPrivileged =
           viewer?.role === "ADMIN" || (viewer !== null && viewer.userId === report.reporterId);
+
+        // The status history of an unpublished report is not a public fact either.
+        if (!isPrivileged && !isPubliclyVisible(report)) {
+          notFound(res);
+          return;
+        }
 
         res.json({
           data: isPrivileged ? logs.map(toPrivateStatusLog) : logs.map(toPublicStatusLog),
