@@ -13,3 +13,6 @@ src/generated/
 
 # Development mail outbox: contains password-reset links, never commit it.
 .mail-outbox/
+
+# Local-only account list for the demo (emails and roles, never passwords).
+demo-accounts.local.md

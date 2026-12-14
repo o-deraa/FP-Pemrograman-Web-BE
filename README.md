@@ -57,9 +57,29 @@ Perubahan Ruleset atau repository settings memerlukan izin eksplisit.
 - `npm install` membuat `package-lock.json`. **Commit lockfile** setelah instalasi benar-benar berhasil; jangan merekayasa lockfile.
 - npm 12 memblokir install-script dependency secara default. `package.json` memuat `allowScripts` untuk `prisma`, `@prisma/engines`, `esbuild`, dan `argon2`; review ulang jika versi dependency berubah.
 - `prisma migrate dev` dapat membuat shadow database; P3 memakai migration SQL lokal yang direview dan `migrate deploy` tanpa shadow. Pastikan `DIRECT_URL` (atau fallback `DATABASE_URL`) adalah host direct non-pooled milik branch development yang disetujui. Jangan menjalankan `migrate reset`, `db push`, atau migrasi destruktif pada target lain.
-- Fixture P3: 4 akun fiktif, 5 kategori, 8 lokasi, 12 jukir/KTA/penempatan, 3 tim, 30 laporan, 99 status log, dan 12 penugasan. ID fixture berformat UUID; semua `sourceType=SIMULASI`, `publishLocation=false`. Laporan contoh tanpa foto fisik hanya untuk pengujian data, bukan hasil upload aplikasi.
+- Data presentasi: 13 akun, 8 kategori, 12 lokasi, 4 tim, 24 jukir/KTA, 30 penempatan, 56 laporan, 200 status log, 24 penugasan, dan 119 bukti foto. Dibangun oleh `scripts/seed-demo.ts`; lihat bagian *Data presentasi* di bawah.
 - Schema menyimpan metadata bukti dan koordinat internal, tetapi batas foto 1-3, 10 MiB, validasi signature, status transition, kapasitas tim, dan kebijakan publikasi harus ditegakkan pada service P4+; belum ada endpoint yang menegakkannya.
 - Storage dan PostgreSQL bukan satu transaksi bersama. Upload laporan nanti harus memakai compensating delete jika pencatatan database gagal.
 - Kontrak lengkap untuk API akhir ada di `docs/openapi.yaml`. Saat ini yang **sudah** berjalan: health, parking-locations, attendants, dan seluruh `/auth/*` (P4). Endpoint laporan, upload bukti, dan dashboard masih **PLANNED** - jangan dianggap tersedia.
 - Auth cookie dan token sudah tersambung pada endpoint `/auth/*`; fitur bisnis P4+ lain belum otomatis terlindungi sampai middleware auth/CSRF/RBAC diterapkan di setiap route privat.
 - Panduan penyiapan infrastruktur dan konfigurasi Neon tersedia di `docs/NEON_SETUP.md`.
+
+## Data presentasi (untuk dosen)
+
+Dataset presentasi dibangun deterministik oleh `scripts/seed-demo.ts` dengan seed tetap dan waktu acuan tetap `2026-12-13T23:00:00Z`. Skrip hanya berjalan pada target project `falling-pine-56793455`, branch `br-summer-feather-biw5tzqf`, database `neondb`.
+
+Langkah:
+
+1. Isi `DEMO_SEED_PASSWORD` (minimal 12 karakter) di `.env`. Jangan mencetak atau membagikan nilainya.
+2. Dry-run: `ALLOW_DEMO_SEED=yes npx tsx scripts/seed-demo.ts`. Perintah ini hanya membaca.
+3. Bangun ulang: `ALLOW_DEMO_SEED=yes npx tsx scripts/seed-demo.ts --apply --confirm-wipe --confirm-reset`. Semua tabel aplikasi dihapus dan diisi dalam satu transaksi; bukti diunggah dulu ke bucket privat.
+4. Periksa: `npx tsx scripts/check-demo-seed.ts`. Sembilan invarian dicetak sebagai tabel PASS/FAIL; kegagalan menghentikan proses.
+
+Catatan:
+
+- Semua laporan adalah dugaan dari pelapor, bukan putusan.
+- Satu catatan footer "Data contoh untuk keperluan presentasi." dikendalikan `SHOW_DEMO_NOTE` (default aktif) di frontend.
+- Daftar email dan peran ada di `demo-accounts.local.md` (tidak di-commit). Password tidak ditulis di mana pun.
+- Branch backup `backup-pre-demo-20261214-1000` (id `br-dawn-hall-bir25943`) disimpan sampai pemilik memutuskan.
+- Kasus duplikat nomor KTA hanya berupa teks penjelasan di UI. Atas keputusan pemilik (opsi A), `AttendantCard.cardNumber` tetap `@unique` dan tidak ada baris duplikat di dataset; skema tidak diubah.
+- Detail rencana dan keputusan ada di `DEMO_SEED_PLAN.md`; keluaran dry-run ada di `DEMO_SEED_DRYRUN.md`.
