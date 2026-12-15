@@ -1,6 +1,6 @@
 # Jaga Parkir Backend
 
-API Express dan database PostgreSQL untuk aplikasi pelaporan dugaan pelanggaran parkir di Surabaya. Proyek akademik mata kuliah Pemrograman Web. Seluruh data jukir, kartu, lokasi, dan laporan adalah data simulasi, bukan data resmi Dishub.
+API Express dan database PostgreSQL untuk aplikasi pelaporan dugaan pelanggaran parkir di Surabaya. 
 
 | Bagian | Tautan |
 | --- | --- |
@@ -297,19 +297,3 @@ Berkas gambar berada di folder `assets` repositori ini dan diambil dari data dev
 <img src="assets/12-detail-laporan-selesai.png" alt="Detail laporan selesai" width="760">
 <img src="assets/20-form-buat-laporan.png" alt="Formulir laporan" width="760">
 
-## Kontribusi anggota
-
-| Anggota | Kontribusi |
-| --- | --- |
-| Nama Anggota 1 | Skema Prisma, migrasi, transaksi status dan penugasan, API laporan |
-| Nama Anggota 2 | Autentikasi, sesi, CSRF, pembatasan laju |
-| Nama Anggota 3 | Data master, penyimpanan bukti, seed deterministik, pengujian |
-| Nama Anggota 4 | Endpoint dashboard, dokumentasi, QA lintas peran |
-
-## Keterbatasan
-
-- Data 56 laporan adalah data simulasi dengan seed tetap. Satu laporan uji buatan pengguna tidak termasuk dalam dataset presentasi.
-- Bukti foto adalah placeholder abstrak tanpa wajah, pelat, atau teks.
-- Tabel reset kata sandi belum diterapkan pada branch development.
-- `SourceType` masih hanya berisi `SIMULASI` sesuai batasan skema.
-- Status laporan adalah tahap penanganan, bukan putusan hukum.
